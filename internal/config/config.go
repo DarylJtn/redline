@@ -151,6 +151,7 @@ func (c Config) CursorOpenUsageURL() string {
 }
 
 type API struct {
+	LANHTTPHost   string        `yaml:"lan_http_host"`
 	TrustedHosts  []string      `yaml:"trusted_hosts"`
 	PairedDevices PairedDevices `yaml:"paired_devices"`
 }
@@ -751,6 +752,13 @@ func validateAccountFields(name string, provider Provider) error {
 }
 
 func (cfg *Config) validate(validateBootstrapRelay bool) error {
+	if cfg.API.LANHTTPHost != "" {
+		ip := net.ParseIP(cfg.API.LANHTTPHost)
+		if ip == nil || ip.To4() == nil || !ip.IsPrivate() || ip.String() != cfg.API.LANHTTPHost {
+			return fmt.Errorf("api.lan_http_host must be a private IPv4 address")
+		}
+	}
+
 	if cfg.Database == "" {
 		return fmt.Errorf("database is required: set database to the SQLite file path")
 	}

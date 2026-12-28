@@ -10,6 +10,9 @@ api:
   # resets (including dry runs) requires this explicit opt-in; owner is unaffected.
   paired_devices:
     allow_reset_redemption: false
+  # Optional private IPv4 address for direct LAN HTTP dashboard access.
+  # Publish the container port on this address only.
+  # lan_http_host: 192.168.1.10
   trusted_hosts: []
   # trusted_hosts:
   #   - macbook-pro.example.ts.net

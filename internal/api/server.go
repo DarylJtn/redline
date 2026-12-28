@@ -603,7 +603,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, problem{Error: "reverse proxies must preserve a configured trusted host"})
 		return
 	}
-	if !allowedHost(r.Host, s.config.API.TrustedHosts) {
+	if !allowedHost(r.Host, s.config.API.TrustedHosts) && !s.allowsLANHTTP(r) {
 		writeJSON(w, http.StatusForbidden, problem{Error: "Redline does not trust this host"})
 		return
 	}
@@ -1005,7 +1005,7 @@ func (s *Server) pairingStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) redeemPairingToken(w http.ResponseWriter, r *http.Request) {
-	if !loopbackHost(r.Host) && requestScheme(r) != "https" {
+	if !loopbackHost(r.Host) && requestScheme(r) != "https" && !s.allowsLANHTTP(r) {
 		writeJSON(w, http.StatusBadRequest, problem{Error: "remote Redline dashboard pairing requires HTTPS"})
 		return
 	}
@@ -1101,7 +1101,7 @@ func (s *Server) setDashboardSessionCookie(w http.ResponseWriter, r *http.Reques
 	w.Header().Set("Cache-Control", "no-store")
 	http.SetCookie(w, &http.Cookie{
 		Name: apiSessionCookie, Value: token, Path: "/",
-		HttpOnly: true, Secure: !loopbackHost(r.Host), SameSite: http.SameSiteStrictMode,
+		HttpOnly: true, Secure: !loopbackHost(r.Host) && !s.allowsLANHTTP(r), SameSite: http.SameSiteStrictMode,
 		Expires: s.now().UTC().Add(dashboardSessionTTL), MaxAge: int(dashboardSessionTTL / time.Second),
 	})
 }
@@ -1145,6 +1145,28 @@ func secureTokenEqual(left, right string) bool {
 		return false
 	}
 	return subtle.ConstantTimeCompare([]byte(left), []byte(right)) == 1
+}
+
+// allowsLANHTTP permits direct browser access only for the configured private IP.
+// Forwarded requests must use the existing trusted-host and HTTPS rules.
+func (s *Server) allowsLANHTTP(r *http.Request) bool {
+	if s.config.API.LANHTTPHost == "" || r.TLS != nil || r.Header.Get("Forwarded") != "" ||
+		r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("X-Forwarded-Proto") != "" {
+		return false
+	}
+	host := r.Host
+	if name, _, err := net.SplitHostPort(host); err == nil {
+		host = name
+	}
+	if host != s.config.API.LANHTTPHost {
+		return false
+	}
+	address, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(address)
+	return ip.To4() != nil && ip.IsPrivate()
 }
 
 func loopbackHost(hostPort string) bool {
