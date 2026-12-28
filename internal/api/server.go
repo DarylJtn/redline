@@ -603,6 +603,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, problem{Error: "reverse proxies must preserve a configured trusted host"})
 		return
 	}
+	if s.config.API.LANHTTPHost != "" && loopbackHost(r.Host) && !loopbackRemote(r.RemoteAddr) {
+		writeJSON(w, http.StatusForbidden, problem{Error: "loopback access requires a local connection"})
+		return
+	}
 	if !allowedHost(r.Host, s.config.API.TrustedHosts) && !s.allowsLANHTTP(r) {
 		writeJSON(w, http.StatusForbidden, problem{Error: "Redline does not trust this host"})
 		return
