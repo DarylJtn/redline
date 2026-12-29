@@ -1,6 +1,6 @@
 # Portainer deployment
 
-Push to `portainer-dashboard`. GitHub runs the tests, publishes
+Push to `working`. GitHub runs the tests, publishes
 `ghcr.io/daryljtn/redline:latest`, then updates the `deploy` branch. Portainer watches
 that branch, downloads the new image and restarts Redline.
 

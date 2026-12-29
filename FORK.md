@@ -8,7 +8,9 @@ It runs on a home server with Docker and Portainer.
 - **Follow releases only.** The base is the commit of the newest upstream release tag
   (`vX.Y.Z`). Do not merge unreleased commits from upstream `main`.
 - **Current base: v0.1.14** (`f0810f0e`, 21 December 2026).
-- **Work on `portainer-dashboard`.** That is this fork's main branch.
+- **Work on `working`.** It holds the release plus this fork's changes.
+  `main` is an old copy of upstream's unreleased code: do not build on it, and do not use
+  GitHub's **Sync fork** button.
 - **Keep the fork's own changes few and small,** so each new release is easy to move to. If a
   release includes the same fix, drop ours.
 
@@ -18,7 +20,7 @@ To see whether there is a newer release:
 git ls-remote --tags https://github.com/croutoncreations/redline.git 'v*'
 ```
 
-To see what this fork adds: `git log --oneline v0.1.14..portainer-dashboard` (fetch upstream tags first).
+To see what this fork adds: `git log --oneline v0.1.14..working` (fetch upstream tags first).
 
 ## What this fork adds
 
@@ -35,11 +37,11 @@ To see what this fork adds: `git log --oneline v0.1.14..portainer-dashboard` (fe
 2. On a test branch, put this fork's changes on top of the new release tag.
 3. Run the tests. The home network access has few tests, so also check it by hand.
 4. If there are migrations, copy Redline's data folder before deploying. There is no undo.
-5. Update **Current base** above, then update `portainer-dashboard`.
+5. Update **Current base** above, then update `working`.
 
 ## Deployment
 
-Pushing to `portainer-dashboard` tests, publishes `:latest` and tells Portainer to update.
+Pushing to `working` tests, publishes `:latest` and tells Portainer to update.
 **This restarts Redline and fails any running job,** so ask before pushing. Changes to
 Markdown files alone do not deploy. Setup and going back: [deploy/portainer/README.md](deploy/portainer/README.md).
 

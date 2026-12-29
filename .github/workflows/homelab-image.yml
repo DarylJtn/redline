@@ -4,7 +4,7 @@ name: Home server image
 # watches that branch, so it only updates once the new image is ready.
 on:
   push:
-    branches: [portainer-dashboard]
+    branches: [working]
     # Notes do not need a new image, and a deployment restarts Redline.
     paths-ignore: ["**.md"]
 
