@@ -120,6 +120,9 @@ func TestLateWindowUnstartedWindow(t *testing.T) {
 	t.Run("without overnight hours", func(t *testing.T) {
 		in := notStarted(lateInput(t, at(t, "2026-12-29T01:00:00Z")))
 		in.LateWindow.Overnight = nil
+		wantHold(t, in, "holding until Wed 23:30 GMT (before the weekly reset; the 5-hour window has not started)")
+		// With no weekly reset to go by, only the user can start one.
+		in.Snapshot.Weekly, in.Snapshot.WeeklyUnavailable, in.SessionOnly = decision.UsageWindow{}, true, true
 		wantHold(t, in, "holding until you start a 5-hour window")
 		if got := decision.Evaluate(in); got.Hold.Until != nil {
 			t.Fatalf("no start time is known, got %s", got.Hold.Until)
@@ -216,10 +219,32 @@ func TestLateWindowWeeklyAboutToExpire(t *testing.T) {
 		in.Snapshot.Weekly.ResetsAt = when.Add(6 * hour)
 		wantHold(t, in, "holding until 16:30 GMT (last 30% of the 5-hour window)")
 	})
-	t.Run("does not start your window in the day", func(t *testing.T) {
+	t.Run("starts a window in the day only just before the weekly reset", func(t *testing.T) {
+		for _, overnight := range []*decision.Overnight{nil, {NightStarts: 0, DayStarts: 9 * hour}} {
+			for untilReset, reason := range map[time.Duration]string{
+				5 * hour:                     "holding until 17:30 GMT (before the weekly reset",
+				90*time.Minute + time.Second: "holding until 14:01 GMT (before the weekly reset",
+				90 * time.Minute:             "",
+				hour:                         "",
+			} {
+				in := notStarted(lateInput(t, when))
+				in.LateWindow.Overnight = overnight
+				in.Snapshot.Weekly.ResetsAt = when.Add(untilReset)
+				wantHold(t, in, reason)
+			}
+		}
+	})
+	t.Run("the night comes first", func(t *testing.T) {
 		in := notStarted(lateInput(t, when))
-		in.Snapshot.Weekly.ResetsAt = when.Add(hour)
-		wantHold(t, in, "holding until 00:00 GMT")
+		in.Snapshot.Weekly.ResetsAt = when.Add(20 * hour) // 10:00 tomorrow
+		wantHold(t, in, "holding until 00:00 GMT (overnight")
+	})
+	t.Run("projection finds it", func(t *testing.T) {
+		in := notStarted(lateInput(t, when))
+		in.Snapshot.Weekly.ResetsAt = when.Add(5 * hour)
+		if got := decision.ProjectTriggerAt(in, 5*time.Minute); got == nil || !got.Equal(at(t, "2026-12-29T17:30:00Z")) {
+			t.Fatalf("projected %v", got)
+		}
 	})
 }
 

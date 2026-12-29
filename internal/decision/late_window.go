@@ -69,17 +69,7 @@ func lateWindowHold(in Input) *Hold {
 		return nil
 	}
 	if shortWindowIdle(in.Snapshot) {
-		if rule.Overnight == nil {
-			return &Hold{Reason: "holding until you start a 5-hour window (no overnight hours are set)"}
-		}
-		opens := rule.Overnight.nextStart(in.Now, rule.location())
-		if opens.IsZero() {
-			return &Hold{Reason: "holding: no overnight period is long enough for a 5-hour window"}
-		}
-		if !opens.After(in.Now) {
-			return nil
-		}
-		return rule.holdUntil(in.Now, opens, "overnight; the 5-hour window has not started")
+		return rule.idleHold(in)
 	}
 	if in.Snapshot.Short == nil {
 		return nil // no 5-hour window: weekly rules only
@@ -97,6 +87,33 @@ func lateWindowHold(in Input) *Hold {
 		return nil
 	}
 	return rule.holdUntil(in.Now, opens, "last "+strconv.FormatFloat(rule.Percent, 'f', -1, 64)+"% "+before)
+}
+
+// idleHold is lateWindowHold for a window nobody has started. A job may start
+// it overnight, or just before the weekly reset: allowance left by then is
+// lost, whether or not anyone starts a window.
+func (l LateWindow) idleHold(in Input) *Hold {
+	var opens time.Time
+	var why string
+	if l.Overnight != nil {
+		opens, why = l.Overnight.nextStart(in.Now, l.location()), "overnight; the 5-hour window has not started"
+	}
+	if !in.Snapshot.WeeklyUnavailable {
+		lapses := effectiveReset(in).At.Add(-l.Period())
+		if opens.IsZero() || lapses.Before(opens) {
+			opens, why = lapses, "before the weekly reset; the 5-hour window has not started"
+		}
+	}
+	if opens.IsZero() {
+		if l.Overnight == nil {
+			return &Hold{Reason: "holding until you start a 5-hour window (no overnight hours are set)"}
+		}
+		return &Hold{Reason: "holding: no overnight period is long enough for a 5-hour window"}
+	}
+	if !opens.After(in.Now) {
+		return nil
+	}
+	return l.holdUntil(in.Now, opens, why)
 }
 
 // nextStart is now when a window started now would reset by the time the day

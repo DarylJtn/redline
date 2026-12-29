@@ -199,7 +199,7 @@ policies:
     # late_window:
     #   percent: 30               # last 30% by time = the last 90 minutes
     #   timezone: Europe/London   # IANA name; needed for overnight
-    #   overnight:                # without this, an unstarted window always holds
+    #   overnight:                # without this, an unstarted window holds until just before the weekly reset
     #     night_starts: "00:00"
     #     day_starts: "09:00"     # a new window must have reset by then
   early:

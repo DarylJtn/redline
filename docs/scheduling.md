@@ -454,6 +454,8 @@ It only ever delays work: reserves, weekly pace, tiers, pauses and concurrency s
   `overnight`, a job may start it from `night_starts`, as long as five hours later is no later than
   `day_starts` (with the times above, up to 04:00). Clock changes are accounted for. A job's first
   request comes a little after it is dispatched, so set `day_starts` a few minutes early.
+  With or without `overnight`, a job may also start it within that same length of time before the
+  weekly reset, because allowance left then is lost.
 - **No 5-hour window.** The rule does nothing. An unreadable reset time is `UNKNOWN`, as always.
 - **Firesales.** Manual and announcement firesales skip the rule. Pressure firesales
   (`firesale_trigger`) do not: they are declared as usual, but jobs still wait for the late period.
