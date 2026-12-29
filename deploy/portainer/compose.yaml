@@ -1,4 +1,4 @@
-name: redline
+name: redline-home
 services:
   redline:
     # Set REDLINE_TAG to a full commit hash to go back to that version.

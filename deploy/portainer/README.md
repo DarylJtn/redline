@@ -14,10 +14,13 @@ an older image does not undo database changes.
 2. If the package is private, add `ghcr.io` in Portainer under **Registries** with a
    token that can only read packages.
 3. With no job running, stop the old `redline` container and rename it to `redline-old`.
-4. Add a stack named `redline` from this Git repository, branch `deploy`, path
+4. Add a stack named `redline-home` (Portainer refuses `redline` while the old container
+   exists) from this Git repository, branch `deploy`, path
    `compose.yaml`. Set `REDLINE_LAN_IP`, `REDLINE_DATA_DIR` and `REDLINE_WORKSPACE_DIR`.
    Turn on **GitOps updates** with **Polling** and **Re-pull image**.
-5. Once Redline works, remove `redline-old`.
+5. Watch the stack for two polls while no job is running, to check that Portainer does not
+   restart Redline without a new version.
+6. Once Redline works, remove `redline-old`. Never run both: they share the same data.
 
 ## Go back to an older version
 

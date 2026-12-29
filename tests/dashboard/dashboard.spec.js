@@ -1612,6 +1612,22 @@ test('holds a long live log still while the reader is scrolled up', async ({ pag
   await expect(log).toContainText('line 359');
 });
 
+test('does not show a held log under another stream', async ({ page }) => {
+  const tail = (from, to) => Array.from({ length: to - from }, (_, index) => `line ${from + index}`).join('\n');
+  const state = await openLiveLog(page, tail(0, 300));
+  const log = page.locator('#log-content');
+  await expect(log).toContainText('line 299');
+  await log.evaluate(element => { element.scrollTop = 200; });
+  state.reply.body = { content: tail(50, 350) };
+  await state.reload();
+  await state.reload();
+  state.reply = { status: 500, body: { error: 'no such stream' } };
+  await page.locator('.log-tabs button[data-stream="stderr"]').click();
+  await expect(log).toHaveText('Log unavailable: no such stream');
+  await page.locator('[data-log-view="raw"]').click();
+  await expect(log).not.toContainText('line');
+});
+
 test('retries the last live log reload and says so if it never succeeds', async ({ page }) => {
   const state = await openLiveLog(page, 'first output');
   const log = page.locator('#log-content'), notice = page.locator('#log-notice');

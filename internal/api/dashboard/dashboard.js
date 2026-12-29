@@ -1414,7 +1414,7 @@ async function loadLog(stream,live = false,finalRetries = LOG_FINAL_RETRIES) {
   const active = runIsActive(currentRun);
   const output = $('#log-content'), notice = $('#log-notice');
   let retry = false;
-  if (!live) { notice.hidden = true; output.textContent = 'Loading…'; }
+  if (!live) { logHeld = false; currentLogContent = ''; notice.hidden = true; output.textContent = 'Loading…'; }
   try {
     const response = await fetch(`/v1/runs/${encodeURIComponent(currentRun)}/logs?stream=${stream}&tail_bytes=100000`), data = await response.json();
     if (requestID !== logRequestID) return;

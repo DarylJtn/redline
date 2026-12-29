@@ -13,7 +13,7 @@ permissions:
 
 concurrency:
   group: homelab-image
-  cancel-in-progress: true
+  cancel-in-progress: false # Never stop between publishing and telling Portainer.
 
 jobs:
   go:
