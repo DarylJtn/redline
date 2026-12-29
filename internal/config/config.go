@@ -34,6 +34,7 @@ type Config struct {
 	Push            Push                `yaml:"push"`
 	Providers       map[string]Provider `yaml:"providers"`
 	Policies        map[string]Policy   `yaml:"policies"`
+	SharedProfiles  []string            `yaml:"shared_profiles"` // execution profiles that may take each other's jobs
 	Relay           RelayBootstrap      `yaml:"relay"`
 	CursorUsage     CursorUsage         `yaml:"cursor_usage"`
 	// AccountsFile holds accounts managed from Redline itself (CLI and API).
@@ -816,6 +817,9 @@ func (cfg *Config) validate(validateBootstrapRelay bool) error {
 			return err
 		}
 	}
+	if err := validateSharedProfiles(cfg.SharedProfiles); err != nil {
+		return err
+	}
 	for name, provider := range cfg.Providers {
 		if err := validateAccountFields(name, provider); err != nil {
 			return err
@@ -975,6 +979,25 @@ func (cfg *Config) validate(validateBootstrapRelay bool) error {
 		}
 	}
 	return cfg.Push.Validate()
+}
+
+// validateSharedProfiles checks only the list. Profiles live in the database,
+// so whether they match is checked when a job is shared.
+func validateSharedProfiles(ids []string) error {
+	if len(ids) == 1 {
+		return fmt.Errorf("shared_profiles needs at least two profiles")
+	}
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if strings.TrimSpace(id) == "" || strings.TrimSpace(id) != id {
+			return fmt.Errorf("shared_profiles entry %q is not a profile ID", id)
+		}
+		if seen[id] {
+			return fmt.Errorf("shared_profiles lists %q twice", id)
+		}
+		seen[id] = true
+	}
+	return nil
 }
 
 // validateLateWindow also rejects a period so short that a scheduler poll

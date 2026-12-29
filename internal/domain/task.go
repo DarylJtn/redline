@@ -136,6 +136,7 @@ type Task struct {
 	Priority                     int           `json:"priority"`
 	QueueSequence                int64         `json:"queue_sequence"`
 	ExecutionProfileID           string        `json:"execution_profile_id"`
+	AllowedProfileIDs            []string      `json:"allowed_profile_ids,omitempty"` // every profile that may run a shared job; empty means only ExecutionProfileID
 	RuntimeJobID                 string        `json:"runtime_job_id,omitempty"`
 	Type                         TaskType      `json:"type"`
 	DispatchTier                 DispatchTier  `json:"dispatch_tier"`
@@ -259,6 +260,7 @@ type Run struct {
 	ID                  string        `json:"id"`
 	TaskID              string        `json:"task_id"`
 	ProviderAccountID   string        `json:"provider_account_id"`
+	ExecutionProfileID  string        `json:"execution_profile_id,omitempty"` // the profile that did the run; empty on older runs
 	RuntimeConnectionID string        `json:"runtime_connection_id,omitempty"`
 	AgentContextID      string        `json:"agent_context_id,omitempty"`
 	State               RunState      `json:"state"`

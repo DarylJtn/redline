@@ -47,6 +47,9 @@ type AdmissionLimits struct {
 	// re-checked here, inside the admission transaction, so two dispatches
 	// that decided to run at once can't both start.
 	MaxActiveForReservation int
+	// ExecutionProfileID is the profile this run uses. Empty means the
+	// task's first choice.
+	ExecutionProfileID string
 }
 
 func (d *DB) AdmitTask(
@@ -136,14 +139,21 @@ AND r.state IN ('preparing', 'running')`, providerAccountID, pool).Scan(&claimed
 		}
 	}
 	row := tx.QueryRowContext(ctx, taskSelect+`
-JOIN execution_profiles p ON p.id = t.execution_profile_id
-WHERE t.id = ? AND p.provider_account_id = ?`, taskID, providerAccountID)
+JOIN execution_profiles p ON p.id = COALESCE(NULLIF(?, ''), t.execution_profile_id)
+WHERE t.id = ? AND p.provider_account_id = ?`, limits.ExecutionProfileID, taskID, providerAccountID)
 	task, err := scanTask(row)
 	if err != nil {
 		return domain.Run{}, err
 	}
 	if !task.Enabled || task.State != domain.Queued {
-		return domain.Run{}, fmt.Errorf("task %q is not queued and enabled", taskID)
+		return domain.Run{}, fmt.Errorf("%w: task %q is not queued and enabled", ErrTaskClaimed, taskID)
+	}
+	profileID := limits.ExecutionProfileID
+	if profileID == "" {
+		profileID = task.ExecutionProfileID
+	}
+	if !task.AllowsProfile(profileID) {
+		return domain.Run{}, fmt.Errorf("%w: task %q may no longer use profile %q", ErrTaskClaimed, taskID, profileID)
 	}
 	interval := task.MinInterval
 	if limits.ProviderFiresale && task.FiresaleMinInterval > 0 {
@@ -163,18 +173,18 @@ WHERE id = ? AND state = 'queued' AND enabled = 1`, formatTime(now), formatTime(
 	}
 	rows, _ := result.RowsAffected()
 	if rows != 1 {
-		return domain.Run{}, fmt.Errorf("task %q was claimed concurrently", taskID)
+		return domain.Run{}, fmt.Errorf("%w: task %q was claimed concurrently", ErrTaskClaimed, taskID)
 	}
 	run := domain.Run{
-		ID: runID, TaskID: taskID, ProviderAccountID: providerAccountID,
+		ID: runID, TaskID: taskID, ProviderAccountID: providerAccountID, ExecutionProfileID: profileID,
 		RuntimeConnectionID: limits.RuntimeConnectionID, AgentContextID: limits.AgentContextID,
 		State: domain.RunPreparing, SourceRevision: sourceRevision, StartedAt: now.UTC(),
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO runs (
-id, task_id, provider_account_id, runtime_connection_id, agent_context_id,
+id, task_id, provider_account_id, execution_profile_id, runtime_connection_id, agent_context_id,
 state, source_revision, started_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		run.ID, run.TaskID, run.ProviderAccountID, run.RuntimeConnectionID, run.AgentContextID,
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		run.ID, run.TaskID, run.ProviderAccountID, run.ExecutionProfileID, run.RuntimeConnectionID, run.AgentContextID,
 		run.State, run.SourceRevision, formatTime(run.StartedAt))
 	if err != nil {
 		return domain.Run{}, fmt.Errorf("create run: %w", err)
@@ -446,7 +456,7 @@ func (d *DB) RecoverInterruptedRuns(ctx context.Context, now time.Time) error {
     r.state = 'running' AND COALESCE(p.harness_type, '') = 'duet'
 FROM runs r
 LEFT JOIN tasks t ON t.id = r.task_id
-LEFT JOIN execution_profiles p ON p.id = t.execution_profile_id
+LEFT JOIN execution_profiles p ON p.id = COALESCE(NULLIF(r.execution_profile_id, ''), t.execution_profile_id)
 WHERE r.state IN ('preparing', 'running')`)
 	if err != nil {
 		return fmt.Errorf("find interrupted runs: %w", err)
@@ -525,7 +535,7 @@ run_id, event_type, occurred_at, payload_json
 	return nil
 }
 
-const runSelect = `SELECT id, task_id, provider_account_id, state,
+const runSelect = `SELECT id, task_id, provider_account_id, execution_profile_id, state,
 workspace_directory, workspace_metadata, source_revision, started_at, completed_at,
 exit_code, output_file, error_file, error, finalize_state, finalize_error,
 runtime_connection_id, agent_context_id, external_run_id, external_session_id,
@@ -539,7 +549,7 @@ func scanRun(row scanner) (domain.Run, error) {
 	var exitCode sql.NullInt64
 	var artifactsJSON, warningsJSON string
 	err := row.Scan(
-		&run.ID, &run.TaskID, &run.ProviderAccountID, &run.State,
+		&run.ID, &run.TaskID, &run.ProviderAccountID, &run.ExecutionProfileID, &run.State,
 		&run.Workspace.Directory, &workspaceJSON, &run.SourceRevision, &started, &completed,
 		&exitCode, &run.OutputFile, &run.ErrorFile, &run.Error, &run.FinalizeState, &run.FinalizeError,
 		&run.RuntimeConnectionID, &run.AgentContextID, &run.External.RunID, &run.External.SessionID,

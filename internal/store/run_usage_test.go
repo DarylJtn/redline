@@ -92,7 +92,7 @@ func TestListRunUsageScopesRunsEvidenceAndIdentity(t *testing.T) {
 	if first.ProfileID != "original" || first.ProfileInferred || first.Trigger != "manual" || len(first.Observations) != 2 {
 		t.Fatalf("run-a = %#v", first)
 	}
-	if second.ProfileID != "current" || !second.ProfileInferred || second.Trigger != "" ||
+	if second.ProfileID != "current" || second.ProfileInferred || second.Trigger != "" ||
 		second.State != domain.RunFailed || len(second.Observations) != 1 || second.Observations[0].InputTokens != 100 {
 		t.Fatalf("run-a2 = %#v", second)
 	}

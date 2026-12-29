@@ -853,10 +853,16 @@ CREATE UNIQUE INDEX IF NOT EXISTS manual_firesales_active ON manual_firesales(pr
 			return err
 		}
 	}
-	// This fork's own column. It has no migration number, because upstream's next
+	// This fork's own columns. They have no migration number, because upstream's next
 	// release would use the same one and could then skip its own change.
-	if err := addColumnIfMissing(ctx, tx, "tasks", "asap", "INTEGER NOT NULL DEFAULT 0"); err != nil {
-		return err
+	for _, column := range []struct{ table, name, definition string }{
+		{"tasks", "asap", "INTEGER NOT NULL DEFAULT 0"},
+		{"tasks", "allowed_profiles_json", "TEXT NOT NULL DEFAULT '[]'"},
+		{"runs", "execution_profile_id", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		if err := addColumnIfMissing(ctx, tx, column.table, column.name, column.definition); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit migration: %w", err)

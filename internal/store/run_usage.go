@@ -20,7 +20,8 @@ type RunUsageRecord struct {
 	CompletedAt       time.Time
 	// ProfileID and HarnessType come from the run.started audit snapshot,
 	// which records the profile as it was when the run began. When that
-	// snapshot is missing they fall back to the task's current profile and
+	// snapshot is missing they fall back to the profile recorded on the run.
+	// Older runs have none, so they use the task's current profile and
 	// ProfileInferred is set, because tasks can be re-pointed after a run.
 	ProfileID       string
 	HarnessType     string
@@ -67,10 +68,10 @@ func (d *DB) ListRunUsage(ctx context.Context, since, until time.Time) ([]RunUsa
 SELECT r.id, r.provider_account_id, r.state, r.completed_at,
 COALESCE(json_extract(CAST(e.payload_json AS TEXT), '$.profile.id'), ''),
 COALESCE(json_extract(CAST(e.payload_json AS TEXT), '$.profile.harness_type'), ''),
-t.execution_profile_id, COALESCE(p.harness_type, ''), COALESCE(a.trigger, '')
+COALESCE(NULLIF(r.execution_profile_id, ''), t.execution_profile_id), COALESCE(p.harness_type, ''), r.execution_profile_id = '', COALESCE(a.trigger, '')
 FROM runs r
 JOIN tasks t ON t.id = r.task_id
-LEFT JOIN execution_profiles p ON p.id = t.execution_profile_id
+LEFT JOIN execution_profiles p ON p.id = COALESCE(NULLIF(r.execution_profile_id, ''), t.execution_profile_id)
 LEFT JOIN run_events e ON e.id = (
     SELECT MIN(id) FROM run_events WHERE run_id = r.id AND event_type = 'run.started')
 LEFT JOIN first_attempt fa ON fa.run_id = r.id
@@ -86,9 +87,10 @@ ORDER BY r.completed_at, r.id`, formatTime(since), formatTime(until))
 	for rows.Next() {
 		var record RunUsageRecord
 		var completed sql.NullString
-		var currentProfile, currentHarness string
+		var fallbackProfile, fallbackHarness string
+		var inferred bool
 		if err := rows.Scan(&record.RunID, &record.ProviderAccountID, &record.State, &completed,
-			&record.ProfileID, &record.HarnessType, &currentProfile, &currentHarness, &record.Trigger); err != nil {
+			&record.ProfileID, &record.HarnessType, &fallbackProfile, &fallbackHarness, &inferred, &record.Trigger); err != nil {
 			return nil, fmt.Errorf("scan run usage: %w", err)
 		}
 		if !completed.Valid {
@@ -98,7 +100,7 @@ ORDER BY r.completed_at, r.id`, formatTime(since), formatTime(until))
 			return nil, err
 		}
 		if record.ProfileID == "" {
-			record.ProfileID, record.HarnessType, record.ProfileInferred = currentProfile, currentHarness, true
+			record.ProfileID, record.HarnessType, record.ProfileInferred = fallbackProfile, fallbackHarness, inferred
 		}
 		index[record.RunID] = len(records)
 		records = append(records, record)

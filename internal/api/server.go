@@ -157,6 +157,12 @@ type Server struct {
 	mintPairingToken func() (string, error)
 	manualFiresaleMu sync.Mutex
 
+	// Shared jobs each account left for another, by account then job, in its
+	// current automatic check and the one before. See sharing.go.
+	sharedMu      sync.Mutex
+	sharedOffers  map[string]map[string]sharedOffer
+	sharedEarlier map[string]map[string]sharedOffer
+
 	redeemer            bankedResetRedeemer
 	atLimitResets       atLimitResetReader
 	redemptionDisabled  bool
@@ -1545,7 +1551,18 @@ func (s *Server) syncOwnedRunTokens(ctx context.Context, providerID string) (int
 		if err != nil {
 			return inserted, fmt.Errorf("load run %q task for usage recovery: %w", run.ID, err)
 		}
-		profile, err := s.store.GetProfile(ctx, task.ExecutionProfileID)
+		profileID := run.ExecutionProfileID
+		if profileID == "" { // a run from before the profile was recorded
+			profileID = task.ExecutionProfileID
+		}
+		profile, err := s.store.GetProfile(ctx, profileID)
+		if errors.Is(err, store.ErrNotFound) && profileID != task.ExecutionProfileID {
+			// The job was moved and its old profile deleted.
+			profile, err = s.store.GetProfile(ctx, task.ExecutionProfileID)
+			if err == nil && profile.ProviderAccountID != run.ProviderAccountID {
+				continue
+			}
+		}
 		if err != nil {
 			return inserted, fmt.Errorf("load run %q profile for usage recovery: %w", run.ID, err)
 		}
@@ -1985,6 +2002,7 @@ type taskRequest struct {
 	RequireRepoChange   bool                `json:"require_repo_change"`
 	DispatchTier        domain.DispatchTier `json:"dispatch_tier"`
 	Asap                bool                `json:"asap"`
+	Shared              *bool               `json:"shared"` // omitted shares the job when its profile is in shared_profiles
 	Enabled             *bool               `json:"enabled"`
 }
 
@@ -2001,6 +2019,7 @@ type taskUpdateRequest struct {
 	RequireRepoChange   *bool                `json:"require_repo_change"`
 	DispatchTier        *domain.DispatchTier `json:"dispatch_tier"`
 	Asap                *bool                `json:"asap"`
+	Shared              *bool                `json:"shared"`
 }
 
 func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
@@ -2048,6 +2067,13 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := normalizeAndValidateTaskInput(&task, profile); err != nil {
 		writeJSON(w, http.StatusBadRequest, problem{Error: err.Error()})
+		return
+	}
+	if refusal, err := s.chooseSharing(r.Context(), &task, request.Shared); err != nil {
+		writeError(w, err)
+		return
+	} else if refusal != "" {
+		writeJSON(w, http.StatusBadRequest, problem{Error: refusal})
 		return
 	}
 	if request.Enabled != nil && !*request.Enabled {
@@ -2166,6 +2192,18 @@ func (s *Server) updateTask(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, problem{Error: err.Error()})
 		return
 	}
+	if request.Shared != nil {
+		if refusal, err := s.chooseSharing(r.Context(), &task, request.Shared); err != nil {
+			writeError(w, err)
+			return
+		} else if refusal != "" {
+			writeJSON(w, http.StatusBadRequest, problem{Error: refusal})
+			return
+		}
+	} else if !slices.Contains(task.AllowedProfileIDs, task.ExecutionProfileID) {
+		// Moved to a profile outside the shared ones, so it is that one's only.
+		task.AllowedProfileIDs = nil
+	}
 	if err := s.store.UpdateTask(r.Context(), task, s.now()); err != nil {
 		writeError(w, err)
 		return
@@ -2273,6 +2311,8 @@ type candidateView struct {
 	// parsing a timestamp back out of that sentence would make the wording an
 	// accidental API.
 	EligibleAt *time.Time `json:"eligible_at,omitempty"`
+	// Shared is set when another account may take this job too.
+	Shared bool `json:"shared,omitempty"`
 }
 
 type candidatesResponse struct {
@@ -2298,7 +2338,7 @@ func (s *Server) providerCandidates(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, problem{Error: fmt.Sprintf("provider %q is not configured", providerID)})
 		return
 	}
-	tasks, err := s.store.DispatchCandidates(r.Context(), providerID)
+	tasks, err := s.dispatchCandidates(r.Context(), providerID)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -2311,6 +2351,7 @@ func (s *Server) providerCandidates(w http.ResponseWriter, r *http.Request) {
 		for _, task := range tasks {
 			response.Candidates = append(response.Candidates, candidateView{
 				TaskID: task.ID, Name: task.Name, Priority: task.Priority, Reason: response.ProviderReason,
+				Shared: len(s.usableProfiles(task)) > 1,
 			})
 		}
 		writeJSON(w, http.StatusOK, response)
@@ -2365,7 +2406,8 @@ func (s *Server) providerCandidates(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		view := candidateView{TaskID: task.ID, Name: task.Name, Priority: task.Priority,
-			Eligible: verdict.Eligible, Reason: verdict.Reason, EligibleAt: verdict.EligibleAt}
+			Eligible: verdict.Eligible, Reason: verdict.Reason, EligibleAt: verdict.EligibleAt,
+			Shared: len(s.usableProfiles(task)) > 1}
 		response.Candidates = append(response.Candidates, view)
 		if response.DispatchAvailable && response.SelectedTaskID == "" && view.Eligible {
 			response.SelectedTaskID = task.ID
@@ -2443,6 +2485,7 @@ func (s *Server) dispatchAutomatic(ctx context.Context, provider string) error {
 		return err
 	}
 	limit := concurrency.MaxConcurrentRuns
+	s.beginSharedCheck(provider)
 	for index := 0; index < limit; index++ {
 		response, admitted, err := s.dispatch(ctx, schedulerRequest{ProviderAccountID: provider}, "automatic")
 		if response.ProviderFiresale != nil && *response.ProviderFiresale {
@@ -2485,6 +2528,9 @@ func (s *Server) dispatch(
 		attempt.Error = dispatchErr.Error()
 	case admitted:
 		attempt.Outcome = domain.DispatchAdmitted
+		if reason := response.Result.TaskSelectionReason; reason != "" && reason != defaultSelectionReason {
+			attempt.Reason = reason // why this account took a shared job
+		}
 	case response.Result.Decision == decision.Admit:
 		attempt.Outcome = domain.DispatchNoTask
 		if response.Result.TaskSelectionReason != "" {
@@ -2547,7 +2593,7 @@ func (s *Server) unusedStarterAccount(ctx context.Context, id string, provider c
 	if _, _, previous := s.store.LatestSnapshot(ctx, id, provider.Provider); !errors.Is(previous, store.ErrNotFound) {
 		return false
 	}
-	candidates, queryErr := s.store.DispatchCandidates(ctx, id)
+	candidates, queryErr := s.dispatchCandidates(ctx, id)
 	return queryErr == nil && len(candidates) == 0
 }
 
@@ -2634,7 +2680,7 @@ func (s *Server) dispatchCore(
 	}
 	task, profile, revision, selectedResult, err := s.selectTask(
 		ctx, request.ProviderAccountID, request.CurrentRevision, response.Snapshot, response.Result,
-		request.RequestedTaskID,
+		request.RequestedTaskID, trigger == "automatic",
 	)
 	response.Result = selectedResult
 	if errors.Is(err, store.ErrNotFound) {
@@ -2650,7 +2696,7 @@ func (s *Server) dispatchCore(
 	}
 	response.SelectedTask = &task
 	limits := store.AdmissionLimits{Provider: maxConcurrent, Pools: configuredProvider.PoolConcurrency, ProviderFiresale: firesale,
-		MaxActiveForReservation: creditsReservationLimit(configuredProvider, response.Snapshot)}
+		MaxActiveForReservation: creditsReservationLimit(configuredProvider, response.Snapshot), ExecutionProfileID: profile.ID}
 	if profile.AgentContextID != "" {
 		agentContext, contextErr := s.store.GetAgentContext(ctx, profile.AgentContextID)
 		if contextErr != nil {
@@ -2677,6 +2723,11 @@ func (s *Server) dispatchCore(
 	)
 	if trigger != "automatic" {
 		s.schedulerMu.Unlock()
+	}
+	if errors.Is(err, store.ErrTaskClaimed) && request.RequestedTaskID == "" {
+		// Someone else started this job first. It has left the queue, so
+		// checking again moves on to the next one.
+		return s.dispatchCore(ctx, request, trigger)
 	}
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
@@ -2890,9 +2941,9 @@ func (s *Server) triggerAfterRun(run domain.Run) {
 func (s *Server) selectTask(
 	ctx context.Context, provider, suppliedRevision string,
 	snapshot decision.UsageSnapshot, base decision.Result,
-	requestedTaskID string,
+	requestedTaskID string, tieBreak bool,
 ) (domain.Task, domain.ExecutionProfile, string, decision.Result, error) {
-	return s.selectTaskCached(ctx, provider, suppliedRevision, snapshot, base, requestedTaskID,
+	return s.selectTaskCached(ctx, provider, suppliedRevision, snapshot, base, requestedTaskID, tieBreak,
 		make(map[string]profileRevision))
 }
 
@@ -2927,9 +2978,13 @@ func (s *Server) evaluateCandidate(
 			return verdict, nil
 		}
 	}
-	profile, err := s.store.GetProfile(ctx, task.ExecutionProfileID)
+	profile, ok, err := s.taskProfile(ctx, task, provider)
 	if err != nil {
 		return verdict, err
+	}
+	if !ok {
+		verdict.Reason = "the job may not run on this account"
+		return verdict, nil
 	}
 	verdict.Profile = profile
 	// A profile whose harness cannot run on this account (saved before the
@@ -2998,14 +3053,15 @@ func (s *Server) evaluateCandidate(
 func (s *Server) selectTaskCached(
 	ctx context.Context, provider, suppliedRevision string,
 	snapshot decision.UsageSnapshot, base decision.Result,
-	requestedTaskID string, revisions map[string]profileRevision,
+	requestedTaskID string, tieBreak bool, revisions map[string]profileRevision,
 ) (domain.Task, domain.ExecutionProfile, string, decision.Result, error) {
-	tasks, err := s.store.DispatchCandidates(ctx, provider)
+	tasks, err := s.dispatchCandidates(ctx, provider)
 	if err != nil {
 		return domain.Task{}, domain.ExecutionProfile{}, "", base, err
 	}
 	rejections := make([]decision.CandidateRejection, 0)
 	lateWindowHeld := false
+	leftFor := ""
 	for _, task := range tasks {
 		if requestedTaskID != "" && task.ID != requestedTaskID {
 			continue
@@ -3019,8 +3075,19 @@ func (s *Server) selectTaskCached(
 			lateWindowHeld = lateWindowHeld || verdict.LateWindowHeld
 			continue
 		}
+		verdict.Result.TaskSelectionReason = defaultSelectionReason
+		if tieBreak {
+			take, reason := s.settleShared(ctx, provider, task, snapshot, base, revisions)
+			if !take {
+				rejections = appendCandidateRejection(rejections, task.ID, reason)
+				leftFor = reason
+				continue
+			}
+			if reason != "" {
+				verdict.Result.TaskSelectionReason = reason
+			}
+		}
 		verdict.Result.CandidateRejections = rejections
-		verdict.Result.TaskSelectionReason = "selected highest-priority eligible task"
 		return task, verdict.Profile, verdict.Revision, verdict.Result, nil
 	}
 	if lateWindowHeld || (requestedTaskID == "" && base.Decision == decision.Admit) {
@@ -3028,6 +3095,9 @@ func (s *Server) selectTaskCached(
 	}
 	base.CandidateRejections = rejections
 	base.TaskSelectionReason = "no queued tasks are eligible"
+	if leftFor != "" {
+		base.TaskSelectionReason = leftFor
+	}
 	if requestedTaskID != "" && len(rejections) > 0 {
 		base.Reason = rejections[0].Reason
 	}
@@ -3583,7 +3653,7 @@ func (s *Server) evaluateScheduler(w http.ResponseWriter, r *http.Request) {
 	response := schedulerResponse{Snapshot: snapshot, Result: result}
 	task, _, _, selectedResult, err := s.selectTask(
 		r.Context(), request.ProviderAccountID, request.CurrentRevision, snapshot, result,
-		"",
+		"", false,
 	)
 	response.Result = selectedResult
 	if err == nil {

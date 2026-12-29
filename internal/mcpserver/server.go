@@ -86,6 +86,7 @@ type taskCreateInput struct {
 	MinInterval         string `json:"min_interval,omitempty" jsonschema:"minimum interval between recurring runs, such as 6h or 7d"`
 	FiresaleMinInterval string `json:"firesale_min_interval,omitempty" jsonschema:"positive cooldown during provider firesale, such as 10m; omitted uses normal interval"`
 	RequireRepoChange   bool   `json:"require_repo_change,omitempty" jsonschema:"only rerun after the source revision changes"`
+	Shared              *bool  `json:"shared,omitempty" jsonschema:"set false to keep the task with only this profile's AI; omitted shares it when the service lists the profile in shared_profiles"`
 	Enabled             *bool  `json:"enabled,omitempty" jsonschema:"set false to create the task disabled as a draft; defaults to true"`
 }
 
@@ -102,6 +103,7 @@ type taskUpdateInput struct {
 	MinInterval         *string `json:"min_interval,omitempty" jsonschema:"new minimum interval; an empty string clears it"`
 	FiresaleMinInterval *string `json:"firesale_min_interval,omitempty" jsonschema:"positive cooldown during provider firesale; empty clears it"`
 	RequireRepoChange   *bool   `json:"require_repo_change,omitempty" jsonschema:"whether source revision must change before rerun"`
+	Shared              *bool   `json:"shared,omitempty" jsonschema:"true lets any profile in shared_profiles take the task; false keeps it with only its own profile's AI"`
 }
 
 type taskControlInput struct {
@@ -228,6 +230,7 @@ type taskView struct {
 	Priority                     int                 `json:"priority"`
 	QueueSequence                int64               `json:"queue_sequence"`
 	ExecutionProfileID           string              `json:"execution_profile_id"`
+	AllowedProfileIDs            []string            `json:"allowed_profile_ids,omitempty"`
 	RuntimeJobID                 string              `json:"runtime_job_id,omitempty"`
 	Type                         domain.TaskType     `json:"type"`
 	DispatchTier                 domain.DispatchTier `json:"dispatch_tier"`
@@ -539,6 +542,7 @@ func (s *server) taskUpdate(ctx context.Context, _ *mcp.CallToolRequest, input t
 	putOptional(body, "min_interval", input.MinInterval)
 	putOptional(body, "firesale_min_interval", input.FiresaleMinInterval)
 	putOptional(body, "require_repo_change", input.RequireRepoChange)
+	putOptional(body, "shared", input.Shared)
 	var item domain.Task
 	if err := s.client.Do(ctx, http.MethodPatch, "/v1/tasks/"+url.PathEscape(input.ID), body, &item); err != nil {
 		return nil, Output{}, err
@@ -856,7 +860,7 @@ func putOptional[T any](output map[string]any, key string, value *T) {
 func viewTask(item domain.Task, includePrompt bool) taskView {
 	result := taskView{
 		ID: item.ID, Name: item.Name, PromptFile: item.PromptFile, Priority: item.Priority,
-		QueueSequence: item.QueueSequence, ExecutionProfileID: item.ExecutionProfileID,
+		QueueSequence: item.QueueSequence, ExecutionProfileID: item.ExecutionProfileID, AllowedProfileIDs: item.AllowedProfileIDs,
 		RuntimeJobID: item.RuntimeJobID,
 		Type:         item.Type, DispatchTier: item.DispatchTier, MinInterval: item.MinInterval.String(), FiresaleMinInterval: item.FiresaleMinInterval.String(),
 		RequireRepoChange: item.RequireRepoChange, Enabled: item.Enabled, State: item.State,

@@ -28,6 +28,8 @@ const maxInlinePromptBytes = 256 * 1024
 
 const asapUsage = "do not wait for the policy's late_window; every other limit still applies"
 
+const onlyThisAIUsage = "keep the job with the chosen profile's AI, even if shared_profiles would let another take it"
+
 // taskFlagValues holds the flag-based task definition shared by `task add`
 // (without --file) and `later`.
 type taskFlagValues struct {
@@ -45,6 +47,7 @@ type taskFlagValues struct {
 	firesaleInterval string
 	disabled         bool
 	asap             bool
+	onlyThisAI       bool
 	jsonOutput       bool
 	allowDefault     bool
 }
@@ -77,6 +80,7 @@ func runTaskAddFlags(client apiclient.Client, args []string, stdin io.Reader, st
 	flags.StringVar(&values.interval, "min-interval", "", "minimum interval between recurring runs, such as 6h or 7d")
 	flags.BoolVar(&values.disabled, "disabled", false, "create the task disabled as a draft")
 	flags.BoolVar(&values.asap, "asap", false, asapUsage)
+	flags.BoolVar(&values.onlyThisAI, "only-this-ai", false, onlyThisAIUsage)
 	flags.BoolVar(&values.jsonOutput, "json", false, "emit JSON")
 	if err := flags.Parse(args); err != nil {
 		return 1
@@ -169,6 +173,7 @@ func runLater(client apiclient.Client, args []string, stdin io.Reader, stdout, s
 	flags.StringVar(&values.firesaleInterval, "firesale-interval", "", "override the minimum interval during provider firesale, such as 10m")
 	flags.IntVar(&values.priority, "priority", 50, "priority within the unlocked tier")
 	flags.BoolVar(&values.asap, "asap", false, asapUsage)
+	flags.BoolVar(&values.onlyThisAI, "only-this-ai", false, onlyThisAIUsage)
 	flags.BoolVar(&values.jsonOutput, "json", false, "emit JSON")
 	flags.Usage = func() {
 		fmt.Fprintln(stderr, `usage: redline later [flags] "<what to do>"   (or "-" to read the text from stdin)`)
@@ -253,6 +258,9 @@ func createTaskFromFlags(ctx context.Context, client apiclient.Client, values ta
 	}
 	if values.asap {
 		body["asap"] = true
+	}
+	if values.onlyThisAI {
+		body["shared"] = false
 	}
 	var task domain.Task
 	if err := client.Do(ctx, http.MethodPost, "/v1/tasks", body, &task); err != nil {

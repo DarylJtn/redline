@@ -45,6 +45,8 @@ type dashboardResponse struct {
 	Runs          []domain.Run             `json:"runs"`
 	Attempts      []domain.DispatchAttempt `json:"attempts"`
 	UnreadRuns    int                      `json:"unread_runs"`
+	// SharedProfiles is set only when jobs can be shared between accounts.
+	SharedProfiles []string `json:"shared_profiles,omitempty"`
 	// CursorUsage is display-only. It is not a provider account and never
 	// takes part in scheduling.
 	CursorUsage *cursorusage.Report `json:"cursor_usage,omitempty"`
@@ -188,6 +190,7 @@ type dashboardTask struct {
 	Enabled             bool                `json:"enabled"`
 	ExecutionProfileID  string              `json:"execution_profile_id"`
 	ProviderAccountID   string              `json:"provider_account_id"`
+	SharedAccountIDs    []string            `json:"shared_account_ids,omitempty"` // every account that may take a shared job
 	HarnessType         string              `json:"harness_type"`
 	Model               string              `json:"model,omitempty"`
 	WorkspaceProvider   string              `json:"workspace_provider"`
@@ -447,7 +450,7 @@ func (s *Server) dashboardData(ctx context.Context) (dashboardResponse, error) {
 	result := dashboardResponse{
 		ConfigPath: s.config.SourcePath, ListenAddress: s.config.ListenAddress, HostOS: runtime.GOOS,
 		GeneratedAt: s.now(), ActivePolicy: s.config.ActivePolicy,
-		Policies:  s.config.Policies,
+		Policies: s.config.Policies, SharedProfiles: s.config.SharedProfiles,
 		Scheduler: s.scheduler.Status(), UsageMonitor: s.usageMonitor.Status(),
 		Providers: make([]dashboardProvider, 0, len(s.config.Providers)),
 		Tasks:     make([]dashboardTask, 0), Runs: make([]domain.Run, 0), Attempts: make([]domain.DispatchAttempt, 0),
@@ -611,6 +614,18 @@ func (s *Server) dashboardData(ctx context.Context) (dashboardResponse, error) {
 		if profileErr != nil {
 			return dashboardResponse{}, profileErr
 		}
+		var sharedAccounts []string
+		if usable := s.usableProfiles(task); len(usable) > 1 {
+			for _, id := range usable {
+				shared, sharedErr := s.store.GetProfile(ctx, id)
+				if sharedErr != nil {
+					return dashboardResponse{}, sharedErr
+				}
+				if !slices.Contains(sharedAccounts, shared.ProviderAccountID) {
+					sharedAccounts = append(sharedAccounts, shared.ProviderAccountID)
+				}
+			}
+		}
 		result.Tasks = append(result.Tasks, dashboardTask{
 			ID: task.ID, Name: task.Name, Priority: task.Priority, Type: task.Type, State: task.State, Enabled: task.Enabled,
 			ExecutionProfileID: task.ExecutionProfileID, ProviderAccountID: profile.ProviderAccountID,
@@ -618,6 +633,7 @@ func (s *Server) dashboardData(ctx context.Context) (dashboardResponse, error) {
 			MinInterval: task.MinInterval, FiresaleMinInterval: task.FiresaleMinInterval, RequireRepoChange: task.RequireRepoChange,
 			DispatchTier: task.DispatchTier, Asap: task.Asap,
 			LastStartedAt: task.LastStartedAt, LastCompletedAt: task.LastCompletedAt,
+			SharedAccountIDs: sharedAccounts,
 		})
 	}
 	result.Runs, err = s.store.ListRuns(ctx, 20)

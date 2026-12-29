@@ -56,11 +56,14 @@ func (d *DB) UpdateProfile(ctx context.Context, p domain.ExecutionProfile) error
 	}
 	defer tx.Rollback()
 	var running int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tasks WHERE execution_profile_id = ? AND state = 'running'`, p.ID).Scan(&running); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tasks t WHERE `+taskAllowsProfile+` AND t.state = 'running'`, p.ID, p.ID).Scan(&running); err != nil {
 		return fmt.Errorf("check execution profile use: %w", err)
 	}
 	if running > 0 {
 		return fmt.Errorf("%w: execution profile %q is used by a running task", ErrConflict, p.ID)
+	}
+	if err := checkProfileStillShareable(ctx, tx, p); err != nil {
+		return err
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE execution_profiles SET
 provider_account_id = ?, agent_context_id = ?, harness_type = ?, model = ?, harness_command = ?, harness_args_json = ?,
@@ -93,7 +96,7 @@ func (d *DB) DeleteProfile(ctx context.Context, id string) error {
 	}
 	defer tx.Rollback()
 	var references int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tasks WHERE execution_profile_id = ?`, id).Scan(&references); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tasks t WHERE `+taskAllowsProfile, id, id).Scan(&references); err != nil {
 		return fmt.Errorf("check execution profile references: %w", err)
 	}
 	if references > 0 {
@@ -122,7 +125,15 @@ func validateProfile(p domain.ExecutionProfile) error {
 }
 
 func (d *DB) ListProfiles(ctx context.Context) ([]domain.ExecutionProfile, error) {
-	rows, err := d.db.QueryContext(ctx, `SELECT id, provider_account_id, agent_context_id, harness_type, model,
+	return listProfiles(ctx, d.db)
+}
+
+type rowQuerier interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func listProfiles(ctx context.Context, db rowQuerier) ([]domain.ExecutionProfile, error) {
+	rows, err := db.QueryContext(ctx, `SELECT id, provider_account_id, agent_context_id, harness_type, model,
 harness_command, harness_args_json, budget_model_group, workspace_provider, workspace_args_json, repository, base_branch,
 require_clean, cleanup_policy, prepare_command, finalize_command, created_at
 FROM execution_profiles ORDER BY id`)
@@ -179,6 +190,10 @@ func (d *DB) CreateTask(ctx context.Context, task domain.Task, now time.Time) er
 		return fmt.Errorf("begin task creation: %w", err)
 	}
 	defer tx.Rollback()
+	allowed, err := allowedProfilesJSON(ctx, tx, task)
+	if err != nil {
+		return err
+	}
 	var sequence int64
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(queue_sequence), 0) + 1 FROM tasks`).Scan(&sequence); err != nil {
 		return fmt.Errorf("allocate queue sequence: %w", err)
@@ -190,11 +205,11 @@ func (d *DB) CreateTask(ctx context.Context, task domain.Task, now time.Time) er
 	enabled := state != domain.Disabled
 	_, err = tx.ExecContext(ctx, `INSERT INTO tasks (
 id, name, prompt, prompt_file, priority, queue_sequence, execution_profile_id,
-runtime_job_id, task_type, min_interval_ns, firesale_min_interval_ns, dispatch_tier, require_repo_change, asap, enabled, state,
+runtime_job_id, task_type, min_interval_ns, firesale_min_interval_ns, dispatch_tier, require_repo_change, asap, allowed_profiles_json, enabled, state,
 last_started_at, last_completed_at, last_successful_source_revision, created_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		task.ID, task.Name, task.Prompt, task.PromptFile, task.Priority, sequence,
-		task.ExecutionProfileID, task.RuntimeJobID, task.Type, int64(task.MinInterval), int64(task.FiresaleMinInterval), task.DispatchTier, task.RequireRepoChange, task.Asap,
+		task.ExecutionProfileID, task.RuntimeJobID, task.Type, int64(task.MinInterval), int64(task.FiresaleMinInterval), task.DispatchTier, task.RequireRepoChange, task.Asap, allowed,
 		enabled, state, nullableTime(task.LastStartedAt), nullableTime(task.LastCompletedAt),
 		task.LastSuccessfulSourceRevision, formatTime(now), formatTime(now),
 	)
@@ -228,10 +243,14 @@ func (d *DB) UpdateTask(ctx context.Context, task domain.Task, now time.Time) er
 	if state == domain.Running {
 		return fmt.Errorf("%w: running task %q cannot be edited", ErrConflict, task.ID)
 	}
+	allowed, err := allowedProfilesJSON(ctx, tx, task)
+	if err != nil {
+		return err
+	}
 	result, err := tx.ExecContext(ctx, `UPDATE tasks SET name = ?, prompt = ?, prompt_file = ?, priority = ?,
-execution_profile_id = ?, runtime_job_id = ?, task_type = ?, min_interval_ns = ?, firesale_min_interval_ns = ?, dispatch_tier = ?, require_repo_change = ?, asap = ?, updated_at = ?
+execution_profile_id = ?, runtime_job_id = ?, task_type = ?, min_interval_ns = ?, firesale_min_interval_ns = ?, dispatch_tier = ?, require_repo_change = ?, asap = ?, allowed_profiles_json = ?, updated_at = ?
 WHERE id = ?`, task.Name, task.Prompt, task.PromptFile, task.Priority, task.ExecutionProfileID,
-		task.RuntimeJobID, task.Type, int64(task.MinInterval), int64(task.FiresaleMinInterval), task.DispatchTier, task.RequireRepoChange, task.Asap, formatTime(now), task.ID)
+		task.RuntimeJobID, task.Type, int64(task.MinInterval), int64(task.FiresaleMinInterval), task.DispatchTier, task.RequireRepoChange, task.Asap, allowed, formatTime(now), task.ID)
 	if err != nil {
 		return fmt.Errorf("update task: %w", err)
 	}
@@ -442,7 +461,8 @@ func (d *DB) ListTasks(ctx context.Context) ([]domain.Task, error) {
 	return tasks, rows.Err()
 }
 
-// DispatchCandidates returns queued tasks in selection order before dynamic
+// DispatchCandidates returns the queued tasks an account may take, its own and
+// shared ones, in selection order before dynamic
 // eligibility gates such as cooldowns and repository revisions are applied.
 // Keeping those candidates visible lets the scheduler explain every skip.
 func (d *DB) DispatchCandidates(
@@ -450,8 +470,9 @@ func (d *DB) DispatchCandidates(
 	providerAccountID string,
 ) ([]domain.Task, error) {
 	rows, err := d.db.QueryContext(ctx, taskSelect+`
-JOIN execution_profiles p ON p.id = t.execution_profile_id
-WHERE p.provider_account_id = ? AND t.enabled = 1 AND t.state = 'queued'
+WHERE t.enabled = 1 AND t.state = 'queued' AND EXISTS (
+    SELECT 1 FROM execution_profiles p WHERE p.provider_account_id = ? AND (p.id = t.execution_profile_id
+        OR p.id IN (SELECT value FROM json_each(t.allowed_profiles_json))))
 ORDER BY t.priority DESC, t.queue_sequence ASC`, providerAccountID)
 	if err != nil {
 		return nil, fmt.Errorf("query dispatch candidates: %w", err)
@@ -560,7 +581,7 @@ WHERE provider_account_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`, provid
 
 const taskSelect = `SELECT t.id, t.name, t.prompt, t.prompt_file, t.priority,
 t.queue_sequence, t.execution_profile_id, t.runtime_job_id, t.task_type, t.min_interval_ns, t.firesale_min_interval_ns, t.dispatch_tier,
-t.require_repo_change, t.asap, t.enabled, t.state, t.last_started_at, t.last_completed_at,
+t.require_repo_change, t.asap, t.allowed_profiles_json, t.enabled, t.state, t.last_started_at, t.last_completed_at,
 t.last_successful_source_revision, t.created_at, t.updated_at FROM tasks t`
 
 type scanner interface{ Scan(...any) error }
@@ -570,11 +591,11 @@ func scanTask(row scanner) (domain.Task, error) {
 	var minInterval, firesaleInterval int64
 	var requireChange, enabled bool
 	var lastStarted, lastCompleted sql.NullString
-	var created, updated string
+	var created, updated, allowedJSON string
 	err := row.Scan(
 		&task.ID, &task.Name, &task.Prompt, &task.PromptFile, &task.Priority,
 		&task.QueueSequence, &task.ExecutionProfileID, &task.RuntimeJobID, &task.Type, &minInterval, &firesaleInterval, &task.DispatchTier,
-		&requireChange, &task.Asap, &enabled, &task.State, &lastStarted, &lastCompleted,
+		&requireChange, &task.Asap, &allowedJSON, &enabled, &task.State, &lastStarted, &lastCompleted,
 		&task.LastSuccessfulSourceRevision, &created, &updated,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -582,6 +603,11 @@ func scanTask(row scanner) (domain.Task, error) {
 	}
 	if err != nil {
 		return domain.Task{}, fmt.Errorf("scan task: %w", err)
+	}
+	if allowedJSON != "[]" {
+		if err := json.Unmarshal([]byte(allowedJSON), &task.AllowedProfileIDs); err != nil {
+			return domain.Task{}, fmt.Errorf("decode allowed profiles: %w", err)
+		}
 	}
 	task.MinInterval = time.Duration(minInterval)
 	task.FiresaleMinInterval = time.Duration(firesaleInterval)
