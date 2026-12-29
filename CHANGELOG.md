@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 - Add opt-in dashboard access over HTTP from a private LAN when running in a container.
+- Show a job's stdout and stderr in the dashboard while it is still running, and keep the open
+  log up to date until the run ends.
+- Keep a long live log still while you are scrolled up, and retry its last refresh if that fails.
 
 ## [0.1.14] - 2026-12-21
 

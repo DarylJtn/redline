@@ -51,6 +51,13 @@ func ResultFilePath(outputDirectory, runID string) string {
 	return filepath.Join(outputDirectory, runID+".result.json")
 }
 
+// OutputPaths returns where Run writes a run's stdout and stderr. The files
+// exist from the moment the harness starts, before the run record names them.
+func OutputPaths(outputDirectory, runID string) (stdout, stderr string) {
+	return filepath.Join(outputDirectory, runID+".stdout.jsonl"),
+		filepath.Join(outputDirectory, runID+".stderr.log")
+}
+
 type Result struct {
 	ExitCode   int            `json:"exit_code"`
 	OutputFile string         `json:"output_file"`
@@ -77,10 +84,8 @@ func (a Adapter) Run(ctx context.Context, request Request) (Result, error) {
 	if err := os.MkdirAll(outputDirectory, 0o700); err != nil {
 		return Result{}, fmt.Errorf("create run output directory: %w", err)
 	}
-	result := Result{
-		OutputFile: filepath.Join(outputDirectory, request.RunID+".stdout.jsonl"),
-		ErrorFile:  filepath.Join(outputDirectory, request.RunID+".stderr.log"),
-	}
+	var result Result
+	result.OutputFile, result.ErrorFile = OutputPaths(outputDirectory, request.RunID)
 	stdout, err := os.OpenFile(result.OutputFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return Result{}, fmt.Errorf("create harness output: %w", err)

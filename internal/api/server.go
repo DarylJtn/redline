@@ -3430,6 +3430,25 @@ func (s *Server) listRunEvents(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, events)
 }
 
+// runOutputPaths returns a run's stdout and stderr files. The run record only
+// names them once the run completes, so until then (or if a restart interrupted
+// the run) they are the paths the harness writes to. run must come from the
+// store; an ID that is not a plain file name gets no derived path.
+func (s *Server) runOutputPaths(run domain.Run) (stdout, stderr string) {
+	stdout, stderr = run.OutputFile, run.ErrorFile
+	if run.ID == "" || filepath.Base(run.ID) != run.ID {
+		return stdout, stderr
+	}
+	liveStdout, liveStderr := harness.OutputPaths(s.config.ArtifactsDirectory(), run.ID)
+	if stdout == "" {
+		stdout = liveStdout
+	}
+	if stderr == "" {
+		stderr = liveStderr
+	}
+	return stdout, stderr
+}
+
 func (s *Server) getRunLogs(w http.ResponseWriter, r *http.Request) {
 	run, err := s.store.GetRun(r.Context(), r.PathValue("run"))
 	if err != nil {
@@ -3440,12 +3459,13 @@ func (s *Server) getRunLogs(w http.ResponseWriter, r *http.Request) {
 	if stream == "" {
 		stream = "stdout"
 	}
+	stdoutPath, stderrPath := s.runOutputPaths(run)
 	var path string
 	switch stream {
 	case "stdout":
-		path = run.OutputFile
+		path = stdoutPath
 	case "stderr":
-		path = run.ErrorFile
+		path = stderrPath
 	case "prepare_stdout":
 		path = workspace.ArtifactPath(s.config.ArtifactsDirectory(), run.ID, "prepare", "stdout")
 	case "prepare_stderr":

@@ -1479,6 +1479,154 @@ test('keeps the selected log stream when an older stream request resolves later'
   await expect(page.locator('#log-content')).not.toContainText('stale stdout failure');
 });
 
+test('keeps an active run log up to date and stops when the run ends', async ({ page }) => {
+  const dashboard = dashboardFixture();
+  dashboard.runs = [{ id: 'live-run', task_id: 'audit-auth', provider_account_id: 'claude-main', state: 'running', started_at: dashboard.generated_at }];
+  await loadDashboard(page, { dashboard, waitForReady: false });
+  const message = text => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
+  const lines = Array.from({ length: 80 }, (_, index) => message(`step ${index}`)).join('\n');
+  let reply = { status: 404, body: { error: 'artifact file does not exist' } }, requests = 0;
+  await page.route(/\/v1\/runs\/live-run\/logs\?/, route => {
+    requests++;
+    return route.fulfill({ status: reply.status, contentType: 'application/json', body: JSON.stringify(reply.body) });
+  });
+  const log = page.locator('#log-content');
+  // Each reload is only scheduled once the previous response is handled.
+  const reload = async () => {
+    const before = requests;
+    await expect.poll(async () => { await page.clock.runFor(3000); return requests; }).toBeGreaterThan(before);
+  };
+
+  await page.locator('[data-run="live-run"]').click();
+  await expect(log).toHaveText('Log unavailable: artifact file does not exist');
+
+  // A half-written last line is shown as it is and does not hide the lines before it.
+  reply = { status: 200, body: { content: `${lines}\n{"type":"assistant","mess` } };
+  await reload();
+  await expect(log).toContainText('step 79');
+  await expect(log).toContainText('{"type":"assistant","mess');
+
+  // A failed reload keeps the text, and a reader who scrolled up stays there.
+  await log.evaluate(element => { element.scrollTop = 40; });
+  reply = { status: 500, body: { error: 'temporary failure' } };
+  await reload();
+  await expect(log).toContainText('step 79');
+  reply = { status: 200, body: { content: `${lines}\n${message('whole again')}` } };
+  await reload();
+  await expect(log).toContainText('whole again');
+  await expect(log).not.toContainText('"mess');
+  expect(await log.evaluate(element => element.scrollTop)).toBe(40);
+
+  // A reader at the end follows new output.
+  await log.evaluate(element => { element.scrollTop = element.scrollHeight; });
+  reply = { status: 200, body: { content: `${lines}\n${message('whole again')}\n${message('newest')}` } };
+  await reload();
+  await expect(log).toContainText('newest');
+  expect(await log.evaluate(element => element.scrollHeight - element.clientHeight - element.scrollTop)).toBeLessThan(8);
+
+  // The run ends: one last reload picks up the final output, then reloading stops.
+  reply = { status: 200, body: { content: message('final output') } };
+  await page.evaluate(next => window.__redlineEventSources[0].emit('dashboard', next),
+    { ...dashboard, runs: [{ ...dashboard.runs[0], state: 'completed' }] });
+  await reload();
+  await expect(log).toContainText('final output');
+  const settled = requests;
+  await page.clock.runFor(15000);
+  await page.evaluate(() => fetch('/v1/dashboard'));
+  expect(requests).toBe(settled);
+});
+
+async function openLiveLog(page, first) {
+  const dashboard = dashboardFixture();
+  dashboard.runs = [{ id: 'live-run', task_id: 'audit-auth', provider_account_id: 'claude-main', state: 'running', started_at: dashboard.generated_at }];
+  await loadDashboard(page, { dashboard, waitForReady: false });
+  const state = { reply: { status: 200, body: { content: first } }, requests: 0 };
+  await page.route(/\/v1\/runs\/live-run\/logs\?/, route => {
+    state.requests++;
+    return route.fulfill({ status: state.reply.status, contentType: 'application/json', body: JSON.stringify(state.reply.body) });
+  });
+  state.reload = async () => {
+    const before = state.requests;
+    await expect.poll(async () => { await page.clock.runFor(3000); return state.requests; }).toBeGreaterThan(before);
+  };
+  state.end = () => page.evaluate(next => window.__redlineEventSources[0].emit('dashboard', next),
+    { ...dashboard, runs: [{ ...dashboard.runs[0], state: 'completed' }] });
+  await page.locator('[data-run="live-run"]').click();
+  return state;
+}
+
+test('holds a long live log still while the reader is scrolled up', async ({ page }) => {
+  const tail = (from, to) => Array.from({ length: to - from }, (_, index) => `line ${from + index}`).join('\n');
+  const state = await openLiveLog(page, tail(0, 300));
+  const log = page.locator('#log-content');
+  await expect(log).toContainText('line 299');
+  await log.evaluate(element => { element.scrollTop = 200; });
+
+  // The server sends only the end of a long log, so its first lines drop off as it grows.
+  state.reply.body = { content: tail(50, 350) };
+  await state.reload();
+  await state.reload();
+  await state.reload();
+  await expect(log).toContainText('line 0\n');
+  await expect(log).not.toContainText('line 349');
+  expect(await log.evaluate(element => element.scrollTop)).toBe(200);
+
+  // Going back to the end shows the newer output and follows it again.
+  await log.evaluate(element => { element.scrollTop = element.scrollHeight; });
+  await expect(log).toContainText('line 349');
+  expect(await log.evaluate(element => element.scrollHeight - element.clientHeight - element.scrollTop)).toBeLessThan(8);
+  state.reply.body = { content: tail(60, 360) };
+  await state.reload();
+  await expect(log).toContainText('line 359');
+});
+
+test('retries the last live log reload and says so if it never succeeds', async ({ page }) => {
+  const state = await openLiveLog(page, 'first output');
+  const log = page.locator('#log-content'), notice = page.locator('#log-notice');
+  await expect(log).toContainText('first output');
+  state.reply = { status: 500, body: { error: 'temporary failure' } };
+  await state.end();
+  await state.reload();
+  await state.reload();
+  await expect(notice).toBeHidden();
+  state.reply = { status: 200, body: { content: 'first output\nfinal output' } };
+  await state.reload();
+  await expect(log).toContainText('final output');
+  const settled = state.requests;
+  await page.clock.runFor(15000);
+  await page.evaluate(() => fetch('/v1/dashboard'));
+  expect(state.requests).toBe(settled);
+});
+
+test('warns when the end of a finished log cannot be loaded', async ({ page }) => {
+  const state = await openLiveLog(page, 'first output');
+  const log = page.locator('#log-content'), notice = page.locator('#log-notice');
+  await expect(log).toContainText('first output');
+  state.reply = { status: 500, body: { error: 'still failing' } };
+  await state.end();
+  await expect.poll(async () => { await page.clock.runFor(3000); return notice.isVisible(); }).toBe(true);
+  await expect(log).toContainText('first output');
+  const settled = state.requests;
+  await page.clock.runFor(15000);
+  await page.evaluate(() => fetch('/v1/dashboard'));
+  expect(state.requests).toBe(settled);
+});
+
+test('stops reloading an active run log once its dialog is closed', async ({ page }) => {
+  const dashboard = dashboardFixture();
+  dashboard.runs = [{ id: 'live-run', task_id: 'audit-auth', provider_account_id: 'claude-main', state: 'running', started_at: dashboard.generated_at }];
+  await loadDashboard(page, { dashboard, waitForReady: false });
+  let requests = 0;
+  page.on('request', request => { if (request.url().includes('/runs/live-run/logs')) requests++; });
+  await page.locator('[data-run="live-run"]').click();
+  await expect(page.locator('#log-content')).toContainText('ASSISTANT');
+  await page.getByRole('button', { name: 'Close' }).click();
+  const closed = requests;
+  await page.clock.runFor(15000);
+  await page.evaluate(() => fetch('/v1/dashboard'));
+  expect(requests).toBe(closed);
+});
+
 test('summarizes queue states, previews long run history, and keeps log context', async ({ page }) => {
   const dashboard = dashboardFixture();
   dashboard.tasks = [

@@ -1377,23 +1377,59 @@ function formatLogContent(content) {
   return content.split(/\r?\n/).filter(line => line.trim()).map(formattedLogLine).join('\n\n');
 }
 function renderLogContent() {
-  $('#log-content').textContent = currentLogView === 'raw'
+  logHeld = false;
+  const output = $('#log-content');
+  const text = currentLogView === 'raw'
     ? (currentLogContent || '(empty log)')
     : formatLogContent(currentLogContent);
+  // Rewriting identical text would drop the reader's selection on every live refresh.
+  if (output.textContent !== text) output.textContent = text;
 }
 // Only the latest log request may write the pane, so a slow response for a stream or run the user
 // has since left cannot replace the one whose button is pressed.
-let logRequestID = 0;
-async function loadLog(stream) {
+let logRequestID = 0, logRefreshTimer = 0;
+// True while newer output is loaded but not shown, because showing it would move the reader's lines.
+let logHeld = false;
+const LOG_REFRESH_MS = 3000, LOG_FINAL_RETRIES = 5;
+function logAtEnd(output) { return output.scrollHeight - output.clientHeight - output.scrollTop < 8; }
+function runIsActive(runID) {
+  return ['preparing','running'].includes(latestRuns.find(run => run.id === runID)?.state);
+}
+// While the run is active the open log reloads itself. A live reload keeps the scroll position,
+// follows the end if the reader is there, and leaves the last good text up if a request fails.
+// Long logs arrive as a moving tail, so a reader who scrolled up keeps the old text until they
+// return to the end. The reload after the run ends has no successor, so it is retried if it fails.
+async function loadLog(stream,live = false,finalRetries = LOG_FINAL_RETRIES) {
+  clearTimeout(logRefreshTimer);
   const requestID = ++logRequestID;
-  const output = $('#log-content'); output.textContent = 'Loading…';
+  // Read before the request, so a run that ends meanwhile still gets one final reload.
+  const active = runIsActive(currentRun);
+  const output = $('#log-content'), notice = $('#log-notice');
+  let retry = false;
+  if (!live) { notice.hidden = true; output.textContent = 'Loading…'; }
   try {
     const response = await fetch(`/v1/runs/${encodeURIComponent(currentRun)}/logs?stream=${stream}&tail_bytes=100000`), data = await response.json();
     if (requestID !== logRequestID) return;
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+    const previous = currentLogContent, scrollTop = output.scrollTop, atEnd = logAtEnd(output);
     currentLogContent = data.content || '';
-    renderLogContent();
-  } catch (error) { if (requestID === logRequestID) output.textContent = `Log unavailable: ${error.message}`; }
+    notice.hidden = true;
+    if (live && !atEnd && (logHeld || !currentLogContent.startsWith(previous.slice(0,1000)))) {
+      logHeld = true;
+    } else {
+      renderLogContent();
+      if (live) output.scrollTop = atEnd ? output.scrollHeight : scrollTop;
+    }
+  } catch (error) {
+    if (requestID !== logRequestID) return;
+    if (!live) output.textContent = `Log unavailable: ${error.message}`;
+    else if (!active) { retry = finalRetries > 0; notice.hidden = retry; }
+  }
+  if (requestID === logRequestID && (active || retry)) {
+    logRefreshTimer = setTimeout(() => {
+      if ($('#logs-dialog').open) loadLog(stream,true,retry ? finalRetries - 1 : LOG_FINAL_RETRIES);
+    },LOG_REFRESH_MS);
+  }
 }
 function durationInput(nanos) {
   if (!nanos) return '';
@@ -2042,6 +2078,10 @@ $('#refresh-profile-options').addEventListener('click',async () => { const butto
 $('#profile-model-choice').addEventListener('change',() => { $('#profile-model-custom').hidden = $('#profile-model-choice').value !== '__other__'; if (!$('#profile-model-custom').hidden) $('#profile-model-custom').focus(); updateModelHint(); });
 $('#profile-model-custom').addEventListener('input',updateModelHint);
 $('#profile-repository-recent').addEventListener('change',() => { if ($('#profile-repository-recent').value) $('#profile-repository').value = $('#profile-repository-recent').value; });
+$('#log-content').addEventListener('scroll',event => {
+  const output = event.currentTarget;
+  if (logHeld && logAtEnd(output)) { renderLogContent(); output.scrollTop = output.scrollHeight; }
+});
 $('#close-logs').addEventListener('click',() => $('#logs-dialog').close());
 document.querySelectorAll('.log-tabs button[data-stream]').forEach(button => button.addEventListener('click',async () => { document.querySelectorAll('.log-tabs button[data-stream]').forEach(b => setToggleActive(b,b === button)); await loadLog(button.dataset.stream); }));
 document.querySelectorAll('[data-log-view]').forEach(button => button.addEventListener('click',() => { currentLogView=button.dataset.logView; document.querySelectorAll('[data-log-view]').forEach(b => setToggleActive(b,b === button)); renderLogContent(); }));
