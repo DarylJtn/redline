@@ -1168,6 +1168,6 @@ test('usage tab says how long the late-window rule holds jobs', async ({ page })
   };
   await loadMobileDashboard(page, { dashboard });
   const detail = page.locator('[data-testid="provider-detail-claude-main"] [data-testid="decision-detail"]');
-  await expect(detail.locator('summary')).toHaveText('Holding until 02:52 GMT');
+  await expect(detail.locator('summary')).toHaveText('Waiting for end of window · 02:52 GMT');
   await expect(detail.locator('span')).toHaveText('holding until 02:52 GMT (last 30% of the 5-hour window)');
 });

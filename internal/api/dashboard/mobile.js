@@ -314,6 +314,16 @@ function creditsPressure(d) {
   return {label: /in flight/.test(reason) ? 'Held · run in flight' : /floor/.test(reason) ? 'Held · at the floor' : /no promotional/.test(reason) ? 'Held · no promotional credit' : 'Holding credit', tone: 'neutral'};
 }
 const creditsReasonText = (reason) => reason ? `${reason.charAt(0).toUpperCase()}${reason.slice(1)}` : '';
+// Says what a late-window hold is waiting for, then when it ends:
+// "holding until 02:52 GMT (last 30% of the 5-hour window)" becomes
+// "Waiting for end of window · 02:52 GMT".
+function lateWindowLabel(reason) {
+  const [, until, why = ''] = /^holding until (.+?)(?: \((.*)\))?$/.exec(reason || '') || [];
+  if (!until) return 'Waiting · no overnight period fits a window';
+  if (until.startsWith('you ')) return 'Waiting for you to start a window';
+  const what = why.startsWith('overnight') ? 'overnight' : why.includes('weekly reset') ? 'end of week' : 'end of window';
+  return `Waiting for ${what} · ${until}`;
+}
 function providerPressure(item) {
   if (item.paused) return {label: 'Paused', tone: 'paused'};
   if (item.run_login_unknown) return {label: 'Held · login unknown', tone: 'near'};
@@ -327,7 +337,7 @@ function providerPressure(item) {
   const d = item.latest_decision;
   if (!d) return {label: 'Evaluating', tone: 'neutral'};
   if (d.decision === 'RUN') return {label: 'Run now', tone: 'triggered'};
-  if (d.mode === 'late_window') return {label: String(d.reason || 'holding').replace(/ \(.*$/, '').replace(/^h/, 'H'), tone: 'neutral'};
+  if (d.mode === 'late_window') return {label: lateWindowLabel(d.reason), tone: 'neutral'};
   const points = Math.max(0, Math.ceil((d.pace_gap || 0) * 100));
   if (d.projected_trigger_at && new Date(d.projected_trigger_at) > Date.now()) {
     return {label: `Eligible ${relative(d.projected_trigger_at)}`, tone: 'neutral'};

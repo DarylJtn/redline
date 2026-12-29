@@ -266,12 +266,27 @@ test('says how long the late-window rule holds jobs', async ({ page }) => {
   };
   await loadDashboard(page, { dashboard });
   const claude = page.getByRole('button', { name: 'Show Claude usage details' });
-  await expect(claude).toContainText('Holding until 02:52 GMT');
+  await expect(claude).toContainText('Waiting for end of window · 02:52 GMT');
   await expect(claude).not.toContainText('Likely eligible');
   await claude.click();
   await expect(page.locator('[data-provider-id="claude-main"] .provider-detail'))
     .toContainText('Last 30% of the 5-hour window. Jobs marked to run as soon as possible do not wait for this.');
 });
+
+for (const [reason, label] of [
+  ['holding until 12:30 GMT (last 30% of a 5-hour window, before the weekly reset)', 'Waiting for end of week · 12:30 GMT'],
+  ['holding until Wed 23:30 GMT (before the weekly reset; the 5-hour window has not started)', 'Waiting for end of week · Wed 23:30 GMT'],
+  ['holding until 00:00 GMT (overnight; the 5-hour window has not started)', 'Waiting for overnight · 00:00 GMT'],
+  ['holding until you start a 5-hour window (no overnight hours are set)', 'Waiting for you to start a window'],
+  ['holding: no overnight period is long enough for a 5-hour window', 'Waiting · no overnight period fits a window'],
+]) {
+  test(`late-window label: ${label}`, async ({ page }) => {
+    const dashboard = dashboardFixture();
+    dashboard.providers[0].latest_decision = { ...dashboard.providers[0].latest_decision, mode: 'late_window', reason };
+    await loadDashboard(page, { dashboard });
+    await expect(page.getByRole('button', { name: 'Show Claude usage details' })).toContainText(label);
+  });
+}
 
 // "Stale" alone sent people looking in the wrong place. A provider that is
 // stale because its CLI signed out says so, with the fix, without expanding.

@@ -575,12 +575,20 @@ function providerPressure(item) {
   const monthly = text => String(text || '').replace(/\bWeekly\b/g,'Monthly').replace(/\bweekly\b/g,'monthly').replace(/\bWeek resets\b/g,'Month resets');
   return {...pressure, label:monthly(pressure.label), detail:monthly(pressure.detail)};
 }
-// "holding until 02:52 GMT (last 30% of the 5-hour window)": the part before
-// the bracket is the label, the rest the detail.
+// Says what a late-window hold is waiting for, then when it ends:
+// "holding until 02:52 GMT (last 30% of the 5-hour window)" becomes
+// "Waiting for end of window · 02:52 GMT".
+function lateWindowLabel(reason) {
+  const [, until, why = ''] = /^holding until (.+?)(?: \((.*)\))?$/.exec(reason || '') || [];
+  if (!until) return 'Waiting · no overnight period fits a window';
+  if (until.startsWith('you ')) return 'Waiting for you to start a window';
+  const what = why.startsWith('overnight') ? 'overnight' : why.includes('weekly reset') ? 'end of week' : 'end of window';
+  return `Waiting for ${what} · ${until}`;
+}
 function lateWindowText(reason) {
-  const [, hold, why] = /^(.*?)(?: \((.*)\))?$/.exec(reason || 'holding');
+  const why = /\((.*)\)$/.exec(reason || '')?.[1];
   const sentence = text => `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
-  return {label:sentence(hold),detail:`${why ? `${sentence(why)}. ` : ''}Jobs marked to run as soon as possible do not wait for this.`};
+  return {label:lateWindowLabel(reason),detail:`${why ? `${sentence(why)}. ` : ''}Jobs marked to run as soon as possible do not wait for this.`};
 }
 function basePressure(item) {
   if (item.paused) return {label:'Paused',detail:'Scheduling is paused for this provider.',tone:'paused'};
