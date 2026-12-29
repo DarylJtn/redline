@@ -1295,7 +1295,7 @@ function renderCandidates(data, providerID) {
         <span class="m-candidate-priority">P${c.priority}</span>
         <div>
           <div class="m-candidate-name">${esc(c.name)}</div>
-          <div class="m-candidate-sub">${esc(c.task_id)}</div>
+          <div class="m-candidate-sub">${c.shared ? 'Either AI · ' : ''}${esc(c.task_id)}</div>
         </div>
         <button class="m-btn candidate-run ${eligible ? 'primary' : 'muted'}" type="button"
                 data-action="candidate-run"
@@ -1372,6 +1372,14 @@ function closeRunConfirm() {
   confirmPending = null;
 }
 
+// Running a shared job by hand uses its first choice, whichever queue it was
+// opened from.
+function runConfirmText(taskID, providerID) {
+  const task = (dashboard?.tasks || []).find(t => t.id === taskID);
+  return task?.shared_account_ids?.length > 1
+    ? `Provider: ${task.provider_account_id} (this job's first choice)` : `Provider: ${providerID}`;
+}
+
 function openRunConfirm(event) {
   const btn = event.currentTarget;
   const providerID = btn.dataset.provider;
@@ -1381,7 +1389,7 @@ function openRunConfirm(event) {
 
   const provider = providerMap.get(providerID);
   $('#m-run-confirm-title').textContent = `Run "${taskName}"?`;
-  $('#m-run-confirm-body').textContent = `Provider: ${providerID}`;
+  $('#m-run-confirm-body').textContent = runConfirmText(taskID, providerID);
   showModal($('#m-run-confirm'), btn, closeRunConfirm);
 }
 
@@ -1397,7 +1405,7 @@ function openCandidateOverflow(btn) {
       closeActionSheet();
       // simulate click via confirmPending
       confirmPending = {providerID, taskID, taskName};
-      const body = `Provider: ${providerID}`;
+      const body = runConfirmText(taskID, providerID);
       $('#m-run-confirm-title').textContent = `Run "${taskName}"?`;
       $('#m-run-confirm-body').textContent = body;
       showModal($('#m-run-confirm'), opener, closeRunConfirm);
@@ -1451,6 +1459,19 @@ function closeActionSheet() {
 }
 
 // ── Runs tab ──────────────────────────────────────────────────────────────────
+// The AI behind an account, named only when jobs can be shared between them.
+function aiName(accountID) {
+  if (!(dashboard?.shared_profiles?.length > 1)) return '';
+  const accounts = dashboard.providers || [], account = accounts.find(p => p.id === accountID);
+  const name = {claude: 'Claude', codex: 'ChatGPT'}[account?.provider];
+  if (name && accounts.filter(p => p.provider === account.provider).length === 1) return name;
+  return account?.label || '';
+}
+
+function runRoute(run) {
+  return [aiName(run.provider_account_id), run.actual_provider || run.provider_account_id, run.actual_model].filter(Boolean).join(' · ');
+}
+
 function renderRuns(runs, unread) {
   unreadRuns = unread || 0;
   const badge = $('#m-runs-badge');
@@ -1470,7 +1491,7 @@ function renderRuns(runs, unread) {
   list.innerHTML = runs.map(run => {
     const isUnread = (run.state === 'completed' || run.state === 'failed') && !run.activity_read_at;
     const taskName = taskNames.get(run.task_id) || run.task_id;
-    const route = [run.actual_provider || run.provider_account_id, run.actual_model].filter(Boolean).join(' · ');
+    const route = runRoute(run);
     const desc = run.summary || run.error || title(run.state);
     return `<button class="m-run-item${isUnread ? ' unread' : ''}" type="button"
                     data-run="${esc(run.id)}" data-testid="run-item-${esc(run.id)}"
@@ -1537,7 +1558,7 @@ function renderRunDetail(run, events, stderr) {
     return;
   }
   const taskName = taskNames.get(run.task_id) || run.task_id;
-  const route = [run.actual_provider || run.provider_account_id, run.actual_model].filter(Boolean).join(' · ');
+  const route = runRoute(run);
   const artifacts = (run.artifacts || []).filter(a => /^https?:\/\//i.test(a.url || ''))
     .map(a => `<a class="m-run-artifact" href="${esc(a.url)}" target="_blank" rel="noreferrer">${esc(a.label || title(a.type || 'link'))} ↗</a>`).join('');
 

@@ -422,6 +422,39 @@ Tiers unlock in order: `behind` (1), `well_behind` (2), `expiring` (3), `firesal
 In the dashboard they appear as **Standard surplus**, **High surplus**, **Near expiry**, and
 **Firesale (lots expiring)**.
 
+## Shared jobs
+
+By default a job belongs to the account of its execution profile. To let either of two accounts do
+the work, list the profiles that share it:
+
+```yaml
+shared_profiles: [claude-worktree, codex-full]
+```
+
+New jobs on a listed profile can then be taken by any of them. Jobs that already exist stay as they
+are. In the dashboard, **Which AI** offers *Either AI* or only one; elsewhere use `shared: false`
+(API, MCP and YAML) or `--only-this-ai`. The job's own profile stays its first choice, and
+dispatching a job by hand always uses it.
+
+- **Each account keeps its own rules.** It looks at its own jobs and the shared ones in the usual
+  priority order, and applies its own budget, concurrency, late window and pauses.
+- **A job runs once.** Claiming is atomic. An account that is beaten to a job moves on to the next.
+- **When both could start it now,** it goes to the account with the larger pace gap: weekly
+  allowance left minus time left in the week. If they are level to the nearest point, the one with
+  more of its 5-hour window left gets it, then the job's first choice. An account that is paused,
+  busy, held or has a stale reading is not in the running. The decision records the reason.
+- **Nothing waits for long.** If the account with the better claim has not started the job by the
+  other's next check, the other takes it. This applies to automatic dispatch only.
+
+Profiles can share only if their repository, base branch, workspace provider and arguments,
+require-clean, cleanup, prepare and finalize settings are the same. Remote and Hermes profiles
+cannot share. A new job on a listed profile that matches no other is kept to that profile, and the
+service log says why. A profile that a job may use cannot be deleted, or edited so that it no longer
+matches; keep the job to one AI first. Finished jobs do not block edits, but do block deletion.
+
+A shared job can run with either profile's permissions, so check both before listing them. Removing
+the setting returns shared jobs to their first choice.
+
 ## Policies
 
 Policies may set `pace_gap_trigger` to admit work whenever the fraction of weekly allowance

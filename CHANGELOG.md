@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+- Add an opt-in `shared_profiles` setting that lets either of two accounts, such as Claude and
+  ChatGPT, take the same queued job. When both could start it, the one with more allowance to
+  spare gets it. Each run now records which execution profile did it.
 - Add an opt-in `late_window` policy setting that starts jobs only in the last part of each
   5-hour window, with overnight hours for windows nobody has started and a per-job `asap` switch.
 - Add opt-in dashboard access over HTTP from a private LAN when running in a container.

@@ -47,6 +47,15 @@ const onboardingStorage = {
 function providerName(provider) {
   return provider === 'duet' ? 'Claude Duet (beta)' : provider === 'claude' ? 'Claude' : provider === 'codex' ? 'Codex' : provider === 'cursor' ? 'Cursor' : provider === 'antigravity' ? 'Antigravity' : API_CREDITS_NAMES[provider] || title(provider);
 }
+// The AI behind an account, as its owner knows it. Two accounts of one kind
+// are told apart by label or ID.
+function aiName(accountID) {
+  const accounts = latestDashboard?.providers || [], account = accounts.find(item => item.id === accountID);
+  const name = {claude:'Claude', codex:'ChatGPT'}[account?.provider];
+  if (name && accounts.filter(item => item.provider === account.provider).length === 1) return name;
+  return account?.label || accountID;
+}
+const sharingOn = () => (latestDashboard?.shared_profiles || []).length > 1;
 // An Antigravity account tracks one model group of the Google plan; the
 // group is named next to the account so two Antigravity tiles are told apart.
 const ANTIGRAVITY_POOLS = {gemini:'Gemini', partner:'Claude & GPT'};
@@ -1130,6 +1139,11 @@ async function loadCapacityEvidence(card) {
     target.innerHTML = `<span class="capacity-loading error">Capacity evidence unavailable: ${escapeHTML(error.message)}</span>`;
   } finally { target.dataset.loading = 'false'; }
 }
+function taskAccounts(task) {
+  const tags = task.shared_account_ids?.length > 1
+    ? ['Either AI', ...task.shared_account_ids] : [task.provider_account_id, task.model || task.harness_type];
+  return tags.map(tag => `<span class="tag">${escapeHTML(tag)}</span>`).join('');
+}
 function renderTasks(tasks) {
   const byState = (state) => tasks.filter(task => task.state === state).length;
   const running = byState('running'), failed = byState('failed'), disabled = byState('disabled');
@@ -1147,7 +1161,7 @@ function renderTasks(tasks) {
     const interval = task.type === 'recurring' ? duration(task.min_interval) : 'Runs once';
     const recurrence = (schedulerOff ? 'Waiting for global scheduling' : interval) + firesaleInterval;
     const status = schedulerOff ? 'Ready · scheduler off' : task.state;
-    return `<tr class="task-row" data-task-row="${escapeHTML(task.id)}" tabindex="0"><td><span class="priority">P${task.priority}</span></td><td><span class="job-name">${escapeHTML(task.name)}</span><span class="subtle">${escapeHTML(task.id)}</span></td><td><span class="tier tier-${escapeHTML(task.dispatch_tier || 'behind')}">${escapeHTML(dispatchTierLabel(task.dispatch_tier || 'behind'))}</span></td><td><span class="tag">${escapeHTML(task.provider_account_id)}</span><span class="tag">${escapeHTML(task.model || task.harness_type)}</span></td><td><span class="job-name">${escapeHTML(task.type === 'one_off' ? 'One-off' : title(task.type))}</span><span class="subtle">${escapeHTML(recurrence)}${task.require_repo_change ? ' · repo change required' : ''}${task.asap ? ' · as soon as possible' : ''}</span></td><td><span class="status ${schedulerOff ? 'wait' : escapeHTML(task.state)}">${escapeHTML(status)}</span></td><td><button class="manage-button" type="button" data-task="${escapeHTML(task.id)}" aria-label="Manage ${escapeHTML(task.name)}">Manage</button></td></tr>`;
+    return `<tr class="task-row" data-task-row="${escapeHTML(task.id)}" tabindex="0"><td><span class="priority">P${task.priority}</span></td><td><span class="job-name">${escapeHTML(task.name)}</span><span class="subtle">${escapeHTML(task.id)}</span></td><td><span class="tier tier-${escapeHTML(task.dispatch_tier || 'behind')}">${escapeHTML(dispatchTierLabel(task.dispatch_tier || 'behind'))}</span></td><td>${taskAccounts(task)}</td><td><span class="job-name">${escapeHTML(task.type === 'one_off' ? 'One-off' : title(task.type))}</span><span class="subtle">${escapeHTML(recurrence)}${task.require_repo_change ? ' · repo change required' : ''}${task.asap ? ' · as soon as possible' : ''}</span></td><td><span class="status ${schedulerOff ? 'wait' : escapeHTML(task.state)}">${escapeHTML(status)}</span></td><td><button class="manage-button" type="button" data-task="${escapeHTML(task.id)}" aria-label="Manage ${escapeHTML(task.name)}">Manage</button></td></tr>`;
   }).join('') : '<tr><td colspan="7" class="empty">No jobs are queued yet. Create one to start using spare capacity.</td></tr>';
   document.querySelectorAll('.manage-button').forEach(button => button.addEventListener('click',event => { event.stopPropagation(); openTask(button.dataset.task); }));
   document.querySelectorAll('[data-task-row]').forEach(row => {
@@ -1185,7 +1199,7 @@ function renderRuns(runs, unreadRuns = 0) {
   $('#runs-list').innerHTML = runs.length
     ? visible.map(run => {
       const unread = (run.state === 'completed' || run.state === 'failed') && !run.activity_read_at;
-      const route = [run.actual_provider || run.provider_account_id, run.actual_model].filter(Boolean).join(' · ');
+      const route = [sharingOn() && aiName(run.provider_account_id), run.actual_provider || run.provider_account_id, run.actual_model].filter(Boolean).join(' · ');
       const summary = run.summary || run.error || `${title(run.state)} run`;
       return `<div class="activity-shell ${unread ? 'unread' : ''}"><button type="button" class="activity activity-action" data-run="${escapeHTML(run.id)}"><i class="activity-dot ${escapeHTML(run.state)}"></i><span class="activity-body"><strong>${escapeHTML(taskNames.get(run.task_id) || run.task_id)}${unread ? '<em class="new-label">New</em>' : ''}</strong><span class="activity-desc result-summary">${escapeHTML(summary)}</span><span class="activity-meta">${escapeHTML(route)} · ${escapeHTML(title(run.outcome || run.state))}</span></span><span class="activity-side"><time>${escapeHTML(relative(run.completed_at || run.started_at))}</time><span class="activity-open">View details →</span></span></button>${run.artifacts?.some(artifact => artifact.url) ? `<div class="activity-artifacts">${artifactLinks(run.artifacts)}</div>` : ''}</div>`;
     }).join('') + showMoreButton(runs.length, 'runs', showAllRuns, 'runs')
@@ -1199,10 +1213,14 @@ function wireShowMore(kind, toggle) {
 }
 function failureMessage(run,task) {
   if (run.error && run.error !== 'harness exited with code 1') return run.error;
-  if (task?.harness_type === 'claude-code') {
+  // A shared job may have run on the other AI, whose sign-in advice differs.
+  const provider = latestDashboard?.providers.find(item => item.id === run.provider_account_id)?.provider;
+  const harness = task?.shared_account_ids?.length > 1
+    ? {claude:'claude-code', codex:'codex-cli'}[provider] : task?.harness_type;
+  if (harness === 'claude-code') {
     return 'Claude Code stopped unexpectedly. Open the logs for details. If its session expired, run `claude auth login`, then retry.';
   }
-  if (task?.harness_type === 'codex-cli') {
+  if (harness === 'codex-cli') {
     return 'Codex CLI stopped unexpectedly. Open the logs for details. If its session expired, run `codex login`, then retry.';
   }
   return run.error || 'The agent stopped unexpectedly. Open the run logs for details.';
@@ -1312,7 +1330,7 @@ async function openLogs(runID) {
   currentRun = runID; currentLogView = 'formatted';
   $('#log-title').textContent = run ? (taskNames.get(run.task_id) || run.task_id) : runID;
   $('#log-context').textContent = run
-    ? `${runID} · ${title(run.state)} · ${run.provider_account_id} · started ${relative(run.started_at)}`
+    ? `${runID} · ${title(run.state)} · ${sharingOn() ? `${aiName(run.provider_account_id)} · ` : ''}${run.provider_account_id} · started ${relative(run.started_at)}`
     : runID;
   const result = $('#run-result');
   if (run && (run.summary || run.artifacts?.length || run.warnings?.length)) {
@@ -1626,6 +1644,26 @@ function syncFiresaleWarning() {
   if (hidden) $('#task-tier').removeAttribute('aria-describedby');
   else $('#task-tier').setAttribute('aria-describedby', 'task-firesale-warning');
 }
+// Which AI may take the job. Shown only when the chosen profile shares jobs.
+function syncTaskAI(choice=$('#task-ai').value) {
+  const selected = $('#task-profile').value, listed = latestDashboard?.shared_profiles || [];
+  const shared = profiles.filter(profile => listed.includes(profile.id));
+  const hidden = shared.length < 2 || !listed.includes(selected);
+  $('#task-ai-field').hidden = hidden;
+  if (hidden) { $('#task-ai').innerHTML = ''; return; }
+  const names = shared.map(profile => aiName(profile.provider_account_id));
+  $('#task-ai').innerHTML = '<option value="either">Either AI</option>' + shared.map((profile,index) => {
+    const repeated = names.filter(name => name === names[index]).length > 1;
+    return `<option value="${escapeHTML(profile.id)}">Only ${escapeHTML(names[index])}${repeated ? ` (${escapeHTML(profile.id)})` : ''}</option>`;
+  }).join('');
+  $('#task-ai').value = choice === 'only' || (choice && choice !== 'either') ? selected : 'either';
+}
+function chooseTaskAI() {
+  const choice = $('#task-ai').value;
+  if (choice === 'either' || choice === $('#task-profile').value) return;
+  $('#task-profile').value = choice;
+  syncFiresaleWarning(); updateTaskRuntimeJobs();
+}
 function syncNewTaskActivation() {
   const creating = !$('#task-id').value;
   $('#task-enabled-field').hidden = !creating;
@@ -1677,6 +1715,7 @@ async function openTask(id='') {
     $('#task-template-description').textContent = 'Choose an editable starter prompt or begin from scratch.';
     $('#task-name').value = task?.name || '';
     $('#task-profile').value = task?.execution_profile_id || profiles[0]?.id || '';
+    syncTaskAI(task && !(task.allowed_profile_ids?.length > 1) ? 'only' : 'either');
     await updateTaskRuntimeJobs(task?.runtime_job_id || '');
     $('#task-priority').value = task?.priority ?? 50;
     $('#task-tier').value = task?.dispatch_tier || 'behind';
@@ -1775,6 +1814,7 @@ async function saveTask(event) {
   const firesaleInterval = recurring ? $('#task-firesale-interval').value.trim() : '';
   if (firesaleInterval || $('#task-firesale-interval').dataset.hadValue) payload.firesale_min_interval = firesaleInterval;
   if ($('#task-asap').checked || $('#task-asap').dataset.hadValue) payload.asap = $('#task-asap').checked;
+  if (!$('#task-ai-field').hidden) payload.shared = $('#task-ai').value === 'either';
   if (!id) payload.enabled = $('#task-enabled').checked;
   const save = $('#save-task'); save.disabled = true;
   try {
@@ -2066,7 +2106,8 @@ $('#mark-runs-read').addEventListener('click',async event => {
   finally { button.disabled = false; }
 });
 $('#task-form').addEventListener('submit',saveTask);
-$('#task-profile').addEventListener('change',() => { syncFiresaleWarning(); updateTaskRuntimeJobs(); });
+$('#task-ai').addEventListener('change',chooseTaskAI);
+$('#task-profile').addEventListener('change',() => { syncTaskAI(); syncFiresaleWarning(); updateTaskRuntimeJobs(); });
 $('#task-tier').addEventListener('change',syncFiresaleWarning);
 $('#task-template').addEventListener('change',applyTaskTemplate);
 $('#task-type').addEventListener('change',syncIntervalField);

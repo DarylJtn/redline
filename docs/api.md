@@ -244,6 +244,18 @@ Task create/update requests accept `asap` (boolean, default `false`), which skip
 `late_window`. While that rule holds jobs, decisions carry `hold` with a `reason` and, when known,
 `until`. If timing is all that is holding them, `decision` is `WAIT` and `mode` is `late_window`.
 
+## Shared jobs
+
+Task create/update requests accept `shared` (boolean). `true` lets every profile in the
+`shared_profiles` setting take the task, and is refused with **400** and a reason when it cannot be
+shared. `false` keeps it with `execution_profile_id` only. Omitted on create, the task is shared
+when its profile is listed and matches another; omitted on update, sharing is left as it is, unless
+the task moves to a profile that was not sharing it. Shared tasks carry `allowed_profile_ids`,
+first choice first.
+
+Runs carry `execution_profile_id`, the profile that did the work. Candidates carry `shared`.
+Dashboard tasks carry `shared_account_ids`, and the dashboard itself `shared_profiles`.
+
 ## Banked reset redemption
 
 Redemption POSTs require the owner, or a device when `api.paired_devices.allow_reset_redemption`

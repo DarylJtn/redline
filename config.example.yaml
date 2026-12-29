@@ -171,6 +171,11 @@ providers:
       fable:
         aliases: [fable, claude-fable-5, claude-fable-latest]
 
+# Optional, off by default: let these execution profiles take each other's jobs,
+# so either account can do the work. They must use the same repository and
+# workspace settings. See "Shared jobs" in docs/scheduling.md.
+# shared_profiles: [claude-worktree, codex-full]
+
 policies:
   late:
     trigger_margin: 0.05

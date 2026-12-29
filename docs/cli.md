@@ -246,7 +246,7 @@ level of the current directory (`--cwd` overrides the directory and `--harness` 
 A non-matching `--default-profile` requires `--allow-default-profile`. Other flags: `--prompt-file`, `--type`
 (`one_off` default), `--tier` (`behind` default; also `well_behind`, `expiring`, `firesale`),
 `--priority` (50 default), `--min-interval`, `--firesale-interval` (optional positive provider-firesale
-cooldown), `--asap` (skip the policy's `late_window`), and `--disabled` to save a draft. YAML uses `firesale_min_interval` for that cooldown.
+cooldown), `--asap` (skip the policy's `late_window`), `--only-this-ai` (do not share the job; YAML uses `shared: false`), and `--disabled` to save a draft. YAML uses `firesale_min_interval` for that cooldown.
 Task updates are available through the API, MCP, or dashboard, not a CLI update command.
 `task delete <id>` permanently deletes a task. Running tasks and tasks with run or scheduler
 history cannot be deleted (the API returns `409 Conflict`); disable tasks with history instead.
