@@ -5,6 +5,8 @@ name: Home server image
 on:
   push:
     branches: [portainer-dashboard]
+    # Notes do not need a new image, and a deployment restarts Redline.
+    paths-ignore: ["**.md"]
 
 permissions:
   contents: read

@@ -1,5 +1,7 @@
 # Agent instructions
 
+**This is a fork. Read [FORK.md](FORK.md) first:** it sets the goal, the branch and the deployment rules.
+
 Redline is a local Go service (loopback HTTP API + SQLite) that watches Codex/Claude/Cursor
 allowances and dispatches queued agent jobs when there is spare capacity, with a macOS menu-bar
 app, an Android app, and an optional Cloudflare relay. Jobs are called *tasks* in the CLI and API
