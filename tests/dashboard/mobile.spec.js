@@ -1159,3 +1159,15 @@ test('mobile scheduling controls require confirmation', async ({page}) => {
   await expect(button).toBeVisible();
   await expect(page.locator('#m-settings-dialog')).toBeHidden();
 });
+
+test('usage tab says how long the late-window rule holds jobs', async ({ page }) => {
+  const dashboard = dashboardFixture();
+  dashboard.providers[0].latest_decision = {
+    ...dashboard.providers[0].latest_decision, mode: 'late_window',
+    reason: 'holding until 02:52 GMT (last 30% of the 5-hour window)',
+  };
+  await loadMobileDashboard(page, { dashboard });
+  const detail = page.locator('[data-testid="provider-detail-claude-main"] [data-testid="decision-detail"]');
+  await expect(detail.locator('summary')).toHaveText('Holding until 02:52 GMT');
+  await expect(detail.locator('span')).toHaveText('holding until 02:52 GMT (last 30% of the 5-hour window)');
+});

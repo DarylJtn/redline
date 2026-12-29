@@ -327,6 +327,7 @@ function providerPressure(item) {
   const d = item.latest_decision;
   if (!d) return {label: 'Evaluating', tone: 'neutral'};
   if (d.decision === 'RUN') return {label: 'Run now', tone: 'triggered'};
+  if (d.mode === 'late_window') return {label: String(d.reason || 'holding').replace(/ \(.*$/, '').replace(/^h/, 'H'), tone: 'neutral'};
   const points = Math.max(0, Math.ceil((d.pace_gap || 0) * 100));
   if (d.projected_trigger_at && new Date(d.projected_trigger_at) > Date.now()) {
     return {label: `Eligible ${relative(d.projected_trigger_at)}`, tone: 'neutral'};
@@ -552,7 +553,7 @@ function renderUsageDetail(item, opts = {}) {
       <span>${esc(creditsReasonText(d.reason))}</span>
     </details>`;
   } else if (d) {
-    const detail = d.projected_trigger_at && new Date(d.projected_trigger_at) > Date.now()
+    const detail = d.mode !== 'late_window' && d.projected_trigger_at && new Date(d.projected_trigger_at) > Date.now()
       ? `Likely eligible ${relative(d.projected_trigger_at)}.`
       : (d.reason || '');
     decisionHTML = `<details class="m-provider-decision ${esc(pressure.tone)}" data-testid="decision-detail">

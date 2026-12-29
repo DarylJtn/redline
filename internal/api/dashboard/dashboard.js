@@ -575,6 +575,13 @@ function providerPressure(item) {
   const monthly = text => String(text || '').replace(/\bWeekly\b/g,'Monthly').replace(/\bweekly\b/g,'monthly').replace(/\bWeek resets\b/g,'Month resets');
   return {...pressure, label:monthly(pressure.label), detail:monthly(pressure.detail)};
 }
+// "holding until 02:52 GMT (last 30% of the 5-hour window)": the part before
+// the bracket is the label, the rest the detail.
+function lateWindowText(reason) {
+  const [, hold, why] = /^(.*?)(?: \((.*)\))?$/.exec(reason || 'holding');
+  const sentence = text => `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
+  return {label:sentence(hold),detail:`${why ? `${sentence(why)}. ` : ''}Jobs marked to run as soon as possible do not wait for this.`};
+}
 function basePressure(item) {
   if (item.paused) return {label:'Paused',detail:'Scheduling is paused for this provider.',tone:'paused'};
   if (item.run_login_unknown) return {label:'Dispatch held · login unknown',detail:item.run_login_unknown,tone:'near'};
@@ -596,6 +603,7 @@ function basePressure(item) {
   };
   const current = item.latest_decision;
   if (!current) return {label:'Evaluating',detail:'Waiting for the first scheduler decision.',tone:'neutral'};
+  if (current.mode === 'late_window') return {...lateWindowText(current.reason),tone:'neutral'};
   const normalizedReason = ({
     'weekly remaining is well behind pace':'Weekly capacity surplus is above the configured pace trigger',
     'weekly remaining is behind configured pace':'Weekly capacity surplus meets a configured pace threshold',
@@ -1131,7 +1139,7 @@ function renderTasks(tasks) {
     const interval = task.type === 'recurring' ? duration(task.min_interval) : 'Runs once';
     const recurrence = (schedulerOff ? 'Waiting for global scheduling' : interval) + firesaleInterval;
     const status = schedulerOff ? 'Ready · scheduler off' : task.state;
-    return `<tr class="task-row" data-task-row="${escapeHTML(task.id)}" tabindex="0"><td><span class="priority">P${task.priority}</span></td><td><span class="job-name">${escapeHTML(task.name)}</span><span class="subtle">${escapeHTML(task.id)}</span></td><td><span class="tier tier-${escapeHTML(task.dispatch_tier || 'behind')}">${escapeHTML(dispatchTierLabel(task.dispatch_tier || 'behind'))}</span></td><td><span class="tag">${escapeHTML(task.provider_account_id)}</span><span class="tag">${escapeHTML(task.model || task.harness_type)}</span></td><td><span class="job-name">${escapeHTML(task.type === 'one_off' ? 'One-off' : title(task.type))}</span><span class="subtle">${escapeHTML(recurrence)}${task.require_repo_change ? ' · repo change required' : ''}</span></td><td><span class="status ${schedulerOff ? 'wait' : escapeHTML(task.state)}">${escapeHTML(status)}</span></td><td><button class="manage-button" type="button" data-task="${escapeHTML(task.id)}" aria-label="Manage ${escapeHTML(task.name)}">Manage</button></td></tr>`;
+    return `<tr class="task-row" data-task-row="${escapeHTML(task.id)}" tabindex="0"><td><span class="priority">P${task.priority}</span></td><td><span class="job-name">${escapeHTML(task.name)}</span><span class="subtle">${escapeHTML(task.id)}</span></td><td><span class="tier tier-${escapeHTML(task.dispatch_tier || 'behind')}">${escapeHTML(dispatchTierLabel(task.dispatch_tier || 'behind'))}</span></td><td><span class="tag">${escapeHTML(task.provider_account_id)}</span><span class="tag">${escapeHTML(task.model || task.harness_type)}</span></td><td><span class="job-name">${escapeHTML(task.type === 'one_off' ? 'One-off' : title(task.type))}</span><span class="subtle">${escapeHTML(recurrence)}${task.require_repo_change ? ' · repo change required' : ''}${task.asap ? ' · as soon as possible' : ''}</span></td><td><span class="status ${schedulerOff ? 'wait' : escapeHTML(task.state)}">${escapeHTML(status)}</span></td><td><button class="manage-button" type="button" data-task="${escapeHTML(task.id)}" aria-label="Manage ${escapeHTML(task.name)}">Manage</button></td></tr>`;
   }).join('') : '<tr><td colspan="7" class="empty">No jobs are queued yet. Create one to start using spare capacity.</td></tr>';
   document.querySelectorAll('.manage-button').forEach(button => button.addEventListener('click',event => { event.stopPropagation(); openTask(button.dataset.task); }));
   document.querySelectorAll('[data-task-row]').forEach(row => {
@@ -1673,6 +1681,8 @@ async function openTask(id='') {
     $('#task-prompt').value = task?.prompt || '';
     $('#task-prompt-file').value = task?.prompt_file || '';
     $('#task-repo-change').checked = !!task?.require_repo_change;
+    $('#task-asap').checked = !!task?.asap;
+    $('#task-asap').dataset.hadValue = task?.asap ? 'true' : '';
     $('#task-enabled').checked = task?.enabled ?? true;
     $('#task-schedule').checked = !task && firstJob();
     syncNewTaskActivation();
@@ -1756,6 +1766,7 @@ async function saveTask(event) {
   // ordinary saves still work against daemons that predate the field.
   const firesaleInterval = recurring ? $('#task-firesale-interval').value.trim() : '';
   if (firesaleInterval || $('#task-firesale-interval').dataset.hadValue) payload.firesale_min_interval = firesaleInterval;
+  if ($('#task-asap').checked || $('#task-asap').dataset.hadValue) payload.asap = $('#task-asap').checked;
   if (!id) payload.enabled = $('#task-enabled').checked;
   const save = $('#save-task'); save.disabled = true;
   try {

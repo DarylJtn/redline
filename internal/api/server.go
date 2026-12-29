@@ -1623,6 +1623,9 @@ func (s *Server) providerDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The budget read stays visible, but the decision is what dispatch does.
+	if result.Decision == decision.Admit {
+		result = result.Held()
+	}
 	if reason := config.RunLoginUnknown(s.config.Providers[providerID]); reason != "" {
 		result.Decision, result.Mode, result.Reason = decision.Wait, decision.ModeLoginUnknown, reason
 	}
@@ -1981,6 +1984,7 @@ type taskRequest struct {
 	FiresaleMinInterval string              `json:"firesale_min_interval"`
 	RequireRepoChange   bool                `json:"require_repo_change"`
 	DispatchTier        domain.DispatchTier `json:"dispatch_tier"`
+	Asap                bool                `json:"asap"`
 	Enabled             *bool               `json:"enabled"`
 }
 
@@ -1996,6 +2000,7 @@ type taskUpdateRequest struct {
 	FiresaleMinInterval *string              `json:"firesale_min_interval"`
 	RequireRepoChange   *bool                `json:"require_repo_change"`
 	DispatchTier        *domain.DispatchTier `json:"dispatch_tier"`
+	Asap                *bool                `json:"asap"`
 }
 
 func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
@@ -2030,6 +2035,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		Priority: request.Priority, ExecutionProfileID: request.ExecutionProfileID,
 		RuntimeJobID: request.RuntimeJobID,
 		Type:         request.Type, MinInterval: interval, FiresaleMinInterval: firesaleInterval, RequireRepoChange: request.RequireRepoChange, DispatchTier: request.DispatchTier,
+		Asap: request.Asap,
 	}
 	profile, err := s.store.GetProfile(r.Context(), task.ExecutionProfileID)
 	if err != nil {
@@ -2143,6 +2149,9 @@ func (s *Server) updateTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if request.DispatchTier != nil {
 		task.DispatchTier = *request.DispatchTier
+	}
+	if request.Asap != nil {
+		task.Asap = *request.Asap
 	}
 	profile, err := s.store.GetProfile(r.Context(), task.ExecutionProfileID)
 	if err != nil {
@@ -2895,6 +2904,9 @@ type candidateVerdict struct {
 	Reason   string
 	// EligibleAt is set when the block is a cooldown with a known end.
 	EligibleAt *time.Time
+	// LateWindowHeld is set when only the late-window rule is in the way.
+	// EligibleAt stays empty: phones word that field as a cooldown.
+	LateWindowHeld bool
 }
 
 func (s *Server) evaluateCandidate(
@@ -2971,6 +2983,14 @@ func (s *Server) evaluateCandidate(
 		verdict.Reason = fmt.Sprintf("requires %s pressure; %s is currently unlocked", task.DispatchTier, result.UnlockedTier)
 		return verdict, nil
 	}
+	// Last, so a job held for timing is one that could otherwise run. Checked
+	// per job because a model pool can admit work the account decision holds.
+	if base.Hold != nil && !task.Asap {
+		verdict.Reason = base.Hold.Reason
+		verdict.LateWindowHeld = true
+		return verdict, nil
+	}
+	verdict.Result.Hold = nil
 	verdict.Eligible = true
 	return verdict, nil
 }
@@ -2985,6 +3005,7 @@ func (s *Server) selectTaskCached(
 		return domain.Task{}, domain.ExecutionProfile{}, "", base, err
 	}
 	rejections := make([]decision.CandidateRejection, 0)
+	lateWindowHeld := false
 	for _, task := range tasks {
 		if requestedTaskID != "" && task.ID != requestedTaskID {
 			continue
@@ -2995,11 +3016,15 @@ func (s *Server) selectTaskCached(
 		}
 		if !verdict.Eligible {
 			rejections = appendCandidateRejection(rejections, task.ID, verdict.Reason)
+			lateWindowHeld = lateWindowHeld || verdict.LateWindowHeld
 			continue
 		}
 		verdict.Result.CandidateRejections = rejections
 		verdict.Result.TaskSelectionReason = "selected highest-priority eligible task"
 		return task, verdict.Profile, verdict.Revision, verdict.Result, nil
+	}
+	if lateWindowHeld || (requestedTaskID == "" && base.Decision == decision.Admit) {
+		base = base.Held()
 	}
 	base.CandidateRejections = rejections
 	base.TaskSelectionReason = "no queued tasks are eligible"
@@ -3768,6 +3793,10 @@ func (s *Server) providerDecisionInput(
 	if err != nil {
 		return decision.Input{}, err
 	}
+	lateWindow, err := selection.Definition.DecisionLateWindow()
+	if err != nil {
+		return decision.Input{}, err
+	}
 	estimate, err := s.calibration(ctx, providerID)
 	if err != nil {
 		return decision.Input{}, err
@@ -3794,7 +3823,7 @@ func (s *Server) providerDecisionInput(
 		ForceFiresale:        manual || s.hasResetAnnouncementEvent(events),
 		ForceFiresaleTrigger: forcedTrigger,
 		ResetEvents:          events,
-		PaceThresholds:       thresholds, WeeklyOnlyPaceThresholds: weeklyOnly, Now: s.now(), MaxSnapshotAge: maxAge,
+		PaceThresholds:       thresholds, WeeklyOnlyPaceThresholds: weeklyOnly, LateWindow: lateWindow, Now: s.now(), MaxSnapshotAge: maxAge,
 	}, nil
 }
 

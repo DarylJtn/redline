@@ -142,6 +142,7 @@ type Task struct {
 	MinInterval                  time.Duration `json:"min_interval"`
 	FiresaleMinInterval          time.Duration `json:"firesale_min_interval"`
 	RequireRepoChange            bool          `json:"require_repo_change"`
+	Asap                         bool          `json:"asap,omitempty"` // skips late_window only
 	Enabled                      bool          `json:"enabled"`
 	State                        TaskState     `json:"state"`
 	LastStartedAt                *time.Time    `json:"last_started_at,omitempty"`

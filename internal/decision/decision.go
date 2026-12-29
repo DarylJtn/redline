@@ -28,6 +28,8 @@ const (
 	// ModeLoginUnknown holds an account whose runs could not be started as
 	// its own login (an OpenUsage card with no matching local login).
 	ModeLoginUnknown Mode = "login_unknown"
+	// ModeLateWindow holds work until the late part of the 5-hour window.
+	ModeLateWindow Mode = "late_window"
 )
 
 type UsageWindow struct {
@@ -615,8 +617,10 @@ type Input struct {
 	// window, where the weekly reset is the only clock (for example a verified
 	// Claude Ultra account). They never affect slot-mode decisions.
 	WeeklyOnlyPaceThresholds []PaceThreshold
-	Now                      time.Time
-	MaxSnapshotAge           time.Duration
+	// LateWindow restricts when in the 5-hour window jobs may start. Nil is off.
+	LateWindow     *LateWindow
+	Now            time.Time
+	MaxSnapshotAge time.Duration
 }
 
 type Slot struct {
@@ -668,9 +672,24 @@ type Result struct {
 	TaskSelectionReason    string               `json:"task_selection_reason,omitempty"`
 	PaceGap                float64              `json:"pace_gap"`
 	UnlockedTier           domain.DispatchTier  `json:"unlocked_tier,omitempty"`
+	// Hold is set while the late-window rule is keeping jobs back. Decision
+	// is still what the other rules say, because a job marked asap ignores
+	// the hold; use Held for everything else.
+	Hold *Hold `json:"hold,omitempty"`
 }
 
+// Evaluate decides whether an account has capacity for background work now.
 func Evaluate(in Input) Result {
+	result := evaluate(in)
+	// A manual or announced firesale is a choice to run now. Pressure
+	// firesales are not: they are what starts jobs early in a window.
+	if result.Decision != Unknown && !in.ForceFiresale {
+		result.Hold = lateWindowHold(in)
+	}
+	return result
+}
+
+func evaluate(in Input) Result {
 	// A dollar balance has its own rules: a floor and expiry pacing rather
 	// than subscription windows.
 	if in.Snapshot.Credits != nil {
@@ -748,14 +767,14 @@ func ProjectTriggerAt(in Input, pollInterval time.Duration) *time.Time {
 	if c := in.Snapshot.Credits; c != nil && c.PromoRemaining <= c.MinPromoBalance {
 		return nil
 	}
-	if result := Evaluate(in); result.Decision == Admit {
+	if result := Evaluate(in); result.Decision == Admit && result.Hold == nil {
 		projected := in.Now
 		return &projected
 	}
 	horizon := effectiveReset(in).At
 	for projected := in.Now.Add(pollInterval); projected.Before(horizon); projected = projected.Add(pollInterval) {
 		future := projectInput(in, projected)
-		if result := Evaluate(future); result.Decision == Admit {
+		if result := Evaluate(future); result.Decision == Admit && result.Hold == nil {
 			at := projected
 			return &at
 		}
@@ -771,6 +790,12 @@ func projectInput(in Input, at time.Time) Input {
 		return future
 	}
 	short := *in.Snapshot.Short
+	if in.LateWindow != nil && (shortWindowIdle(in.Snapshot) || !at.Before(short.ResetsAt)) {
+		// With unchanged usage nobody starts the next window, and the late
+		// rule treats an unstarted one differently.
+		future.Snapshot.Short = &UsageWindow{Remaining: 1, ResetsAt: at.Add(ShortWindowDuration)}
+		return future
+	}
 	if !at.Before(short.ResetsAt) {
 		elapsed := at.Sub(short.ResetsAt)
 		resets := elapsed/ShortWindowDuration + 1

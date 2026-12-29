@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+- Add an opt-in `late_window` policy setting that starts jobs only in the last part of each
+  5-hour window, with overnight hours for windows nobody has started and a per-job `asap` switch.
 - Add opt-in dashboard access over HTTP from a private LAN when running in a container.
 - Show a job's stdout and stderr in the dashboard while it is still running, and keep the open
   log up to date until the run ends.

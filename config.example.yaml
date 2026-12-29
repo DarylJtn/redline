@@ -194,6 +194,14 @@ policies:
     pace_thresholds:
       - { time_remaining: 72h, min_weekly_remaining: 0.50 }
       - { time_remaining: 24h, min_weekly_remaining: 0.20 }
+    # Optional, off by default: start jobs only in the last part of each
+    # 5-hour window. See "Late window" in docs/scheduling.md.
+    # late_window:
+    #   percent: 30               # last 30% by time = the last 90 minutes
+    #   timezone: Europe/London   # IANA name; needed for overnight
+    #   overnight:                # without this, an unstarted window always holds
+    #     night_starts: "00:00"
+    #     day_starts: "09:00"     # a new window must have reset by then
   early:
     trigger_margin: 0.00
     rolling_reserve: 0.10

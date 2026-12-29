@@ -430,6 +430,39 @@ can run when an account is at least 30 percentage points behind an even weekly b
 standard bundled policy uses `0.30`, early uses `0.15`, and late omits the setting so that it
 continues to require a configured time threshold or unavoidable overflow.
 
+### Late window
+
+By default a job may start at any point in the 5-hour window. An optional `late_window` in a policy
+keeps the start of each window for you:
+
+```yaml
+policies:
+  standard:
+    late_window:
+      percent: 30              # jobs may start in the last 30% by time: 90 minutes
+      timezone: Europe/London  # IANA name; also the zone hold reasons are shown in (default UTC)
+      overnight:               # optional
+        night_starts: "00:00"
+        day_starts: "09:00"
+```
+
+It only ever delays work: reserves, weekly pace, tiers, pauses and concurrency still have to agree.
+
+- **Window running.** Jobs hold until its last `percent`. If the weekly allowance resets first, the
+  same length of time is measured back from the weekly reset, so it can still be used.
+- **Window not started.** Its clock starts on first use, so jobs hold until you start it. With
+  `overnight`, a job may start it from `night_starts`, as long as five hours later is no later than
+  `day_starts` (with the times above, up to 04:00). Clock changes are accounted for. A job's first
+  request comes a little after it is dispatched, so set `day_starts` a few minutes early.
+- **No 5-hour window.** The rule does nothing. An unreadable reset time is `UNKNOWN`, as always.
+- **Firesales.** Manual and announcement firesales skip the rule. Pressure firesales
+  (`firesale_trigger`) do not: they are declared as usual, but jobs still wait for the late period.
+- **Urgent jobs.** `asap: true` on a task (`--asap`, or the dashboard checkbox) skips the rule.
+  Dispatching a job by hand does not.
+
+The rule decides when jobs start, not when they finish. Jobs that run past the reset use the next
+window. Starts can be up to one `poll_interval` late, so a period shorter than that is rejected.
+
 ### Accounts without a five-hour window
 
 An account that reports no five-hour window (a verified Claude Ultra account, or Codex while its

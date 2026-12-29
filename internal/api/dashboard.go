@@ -195,6 +195,7 @@ type dashboardTask struct {
 	FiresaleMinInterval time.Duration       `json:"firesale_min_interval"`
 	RequireRepoChange   bool                `json:"require_repo_change"`
 	DispatchTier        domain.DispatchTier `json:"dispatch_tier"`
+	Asap                bool                `json:"asap,omitempty"`
 	LastStartedAt       *time.Time          `json:"last_started_at,omitempty"`
 	LastCompletedAt     *time.Time          `json:"last_completed_at,omitempty"`
 }
@@ -615,7 +616,7 @@ func (s *Server) dashboardData(ctx context.Context) (dashboardResponse, error) {
 			ExecutionProfileID: task.ExecutionProfileID, ProviderAccountID: profile.ProviderAccountID,
 			HarnessType: profile.HarnessType, Model: profile.Model, WorkspaceProvider: profile.WorkspaceProvider,
 			MinInterval: task.MinInterval, FiresaleMinInterval: task.FiresaleMinInterval, RequireRepoChange: task.RequireRepoChange,
-			DispatchTier:  task.DispatchTier,
+			DispatchTier: task.DispatchTier, Asap: task.Asap,
 			LastStartedAt: task.LastStartedAt, LastCompletedAt: task.LastCompletedAt,
 		})
 	}

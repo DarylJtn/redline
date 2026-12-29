@@ -258,6 +258,21 @@ test('uses surplus-first wording for pace waits', async ({ page }) => {
   await expect(codex).not.toContainText('behind pace');
 });
 
+test('says how long the late-window rule holds jobs', async ({ page }) => {
+  const dashboard = dashboardFixture();
+  dashboard.providers[0].latest_decision = {
+    ...dashboard.providers[0].latest_decision, mode: 'late_window',
+    reason: 'holding until 02:52 GMT (last 30% of the 5-hour window)',
+  };
+  await loadDashboard(page, { dashboard });
+  const claude = page.getByRole('button', { name: 'Show Claude usage details' });
+  await expect(claude).toContainText('Holding until 02:52 GMT');
+  await expect(claude).not.toContainText('Likely eligible');
+  await claude.click();
+  await expect(page.locator('[data-provider-id="claude-main"] .provider-detail'))
+    .toContainText('Last 30% of the 5-hour window. Jobs marked to run as soon as possible do not wait for this.');
+});
+
 // "Stale" alone sent people looking in the wrong place. A provider that is
 // stale because its CLI signed out says so, with the fix, without expanding.
 test('a signed-out provider says so and names the fix', async ({ page }) => {
@@ -580,6 +595,23 @@ test('edits and clears an existing firesale interval', async ({ page }) => {
   await page.getByRole('button', { name: 'Save changes' }).click();
   expect(state.requests.find(item => item.path === '/v1/tasks/audit-auth' && item.method === 'PATCH').body).toMatchObject({ dispatch_tier: 'firesale', firesale_min_interval: '' });
 });
+
+// Omitted unless it is or was set, so ordinary saves work against older daemons.
+for (const { was, want, sent } of [
+  { was: false, want: false, sent: undefined }, { was: false, want: true, sent: true }, { was: true, want: false, sent: false },
+]) {
+  test(`run as soon as possible: ${was} to ${want}`, async ({ page }) => {
+    const state = await loadDashboard(page);
+    if (was) state.tasks['audit-auth'].asap = true;
+    await page.locator('[data-task="audit-auth"]').click();
+    await expect(page.locator('#task-asap')).toBeChecked({ checked: was });
+    await page.locator('#task-asap').setChecked(want);
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    const patch = () => state.requests.find(item => item.path === '/v1/tasks/audit-auth' && item.method === 'PATCH');
+    await expect.poll(patch).toBeTruthy();
+    expect(patch().body.asap).toBe(sent);
+  });
+}
 
 test('saving an ordinary job omits the firesale interval for older daemons', async ({ page }) => {
   const state = await loadDashboard(page);

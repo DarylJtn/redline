@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"time"
+	_ "time/tzdata" // late_window time zones must work without system zone files
 
 	"github.com/croutoncreations/redline/internal/cli"
 )

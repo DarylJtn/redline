@@ -495,6 +495,25 @@ type Policy struct {
 	// account), where the weekly reset is the only clock and no slot overflow
 	// can release leftover allowance.
 	WeeklyOnlyPaceThresholds []PaceThreshold `yaml:"weekly_only_pace_thresholds,omitempty" json:"weekly_only_pace_thresholds,omitempty"`
+	// LateWindow lets jobs start only near the end of each 5-hour window.
+	// Absent means jobs may start at any point in it.
+	LateWindow *LateWindow `yaml:"late_window,omitempty" json:"late_window,omitempty"`
+}
+
+type LateWindow struct {
+	// Percent is the last part of the window, by time, in which jobs may start.
+	Percent float64 `yaml:"percent" json:"percent"`
+	// Timezone is an IANA name such as Europe/London. Required with
+	// Overnight; otherwise it only sets the zone shown in hold reasons (UTC).
+	Timezone  string     `yaml:"timezone,omitempty" json:"timezone,omitempty"`
+	Overnight *Overnight `yaml:"overnight,omitempty" json:"overnight,omitempty"`
+}
+
+// Overnight is when jobs may start a window nobody has started, as 24-hour
+// HH:MM. The window must also reset by DayStarts.
+type Overnight struct {
+	NightStarts string `yaml:"night_starts" json:"night_starts"`
+	DayStarts   string `yaml:"day_starts" json:"day_starts"`
 }
 
 type PaceThreshold struct {
@@ -912,6 +931,9 @@ func (cfg *Config) validate(validateBootstrapRelay bool) error {
 		if _, err := policy.WeeklyOnlyDecisionThresholds(); err != nil {
 			return fmt.Errorf("policy %q: %w", name, err)
 		}
+		if err := cfg.validateLateWindow(policy); err != nil {
+			return fmt.Errorf("policy %q: late_window %w", name, err)
+		}
 	}
 	if _, err := cfg.SnapshotAge(); err != nil {
 		return err
@@ -953,6 +975,75 @@ func (cfg *Config) validate(validateBootstrapRelay bool) error {
 		}
 	}
 	return cfg.Push.Validate()
+}
+
+// validateLateWindow also rejects a period so short that a scheduler poll
+// could step over it, which would silently never run anything.
+func (cfg Config) validateLateWindow(policy Policy) error {
+	rule, err := policy.DecisionLateWindow()
+	if err != nil || rule == nil {
+		return err
+	}
+	poll, err := cfg.SchedulerInterval()
+	if err != nil {
+		return nil // reported by its own check
+	}
+	if rule.Period() < poll {
+		return fmt.Errorf("percent %v is %s of the 5-hour window, shorter than the scheduler poll_interval %s", rule.Percent, rule.Period(), poll)
+	}
+	if o := rule.Overnight; o != nil {
+		night := o.DayStarts - o.NightStarts
+		if night <= 0 {
+			night += 24 * time.Hour
+		}
+		if need := decision.ShortWindowDuration + poll; night < need {
+			return fmt.Errorf("overnight from %s to %s is %s; it must be at least %s, a 5-hour window plus the scheduler poll_interval",
+				policy.LateWindow.Overnight.NightStarts, policy.LateWindow.Overnight.DayStarts, night, need)
+		}
+	}
+	return nil
+}
+
+// DecisionLateWindow returns the late-window rule, or nil when it is off.
+func (p Policy) DecisionLateWindow() (*decision.LateWindow, error) {
+	if p.LateWindow == nil {
+		return nil, nil
+	}
+	if !(p.LateWindow.Percent > 0 && p.LateWindow.Percent <= 100) { // also refuses NaN
+		return nil, fmt.Errorf("percent must be above 0 and at most 100, got %v", p.LateWindow.Percent)
+	}
+	rule := &decision.LateWindow{Percent: p.LateWindow.Percent, Location: time.UTC}
+	if name := p.LateWindow.Timezone; name != "" {
+		location, err := time.LoadLocation(name)
+		if err != nil || name == "Local" {
+			return nil, fmt.Errorf("timezone %q is not an IANA time zone such as Europe/London", name)
+		}
+		rule.Location = location
+	}
+	if p.LateWindow.Overnight == nil {
+		return rule, nil
+	}
+	if p.LateWindow.Timezone == "" {
+		return nil, fmt.Errorf("overnight needs a timezone such as Europe/London")
+	}
+	night, err := clockTime("night_starts", p.LateWindow.Overnight.NightStarts)
+	if err != nil {
+		return nil, err
+	}
+	day, err := clockTime("day_starts", p.LateWindow.Overnight.DayStarts)
+	if err != nil {
+		return nil, err
+	}
+	rule.Overnight = &decision.Overnight{NightStarts: night, DayStarts: day}
+	return rule, nil
+}
+
+func clockTime(name, value string) (time.Duration, error) {
+	parsed, err := time.Parse("15:04", value)
+	if err != nil {
+		return 0, fmt.Errorf("%s %q must be a 24-hour time such as 00:00 or 09:00", name, value)
+	}
+	return time.Duration(parsed.Hour())*time.Hour + time.Duration(parsed.Minute())*time.Minute, nil
 }
 
 func (p Policy) DecisionThresholds() ([]decision.PaceThreshold, error) {

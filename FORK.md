@@ -28,6 +28,7 @@ To see what this fork adds: `git log --oneline v0.1.14..working` (fetch upstream
 |---|---|
 | Dashboard access over HTTP from the private home network | It runs in a container and is opened from other devices |
 | Job logs that update while a job runs | The log was blank until the job ended |
+| Optional late-window rule: jobs wait until near the end of the 5-hour window | The owner's own work gets the allowance first. Its database column has no migration number on purpose |
 | Docker image with both Codex and Claude Code | Jobs use both |
 | Automatic build and Portainer deployment | Pushing is the only step |
 

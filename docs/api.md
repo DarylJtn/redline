@@ -238,6 +238,12 @@ both intervals as integer nanoseconds. Decision results expose `firesale`, `effe
 and `effective_reset_source`; automatic scheduler records also retain `provider_firesale` when
 provider usage was evaluated, independently of model-pool tier unlocks.
 
+## Late window
+
+Task create/update requests accept `asap` (boolean, default `false`), which skips a policy's
+`late_window`. While that rule holds jobs, decisions carry `hold` with a `reason` and, when known,
+`until`. If timing is all that is holding them, `decision` is `WAIT` and `mode` is `late_window`.
+
 ## Banked reset redemption
 
 Redemption POSTs require the owner, or a device when `api.paired_devices.allow_reset_redemption`
