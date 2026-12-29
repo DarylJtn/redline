@@ -1,16 +1,33 @@
 # Portainer deployment
 
-Create the data and workspace directories on the Docker host. Copy
-`config.example.yaml` to `redline.yaml` in the data directory, and set
-`api.lan_http_host` to the same private IPv4 address as `REDLINE_LAN_IP`.
-The data directory must be writable by the container with owner-only permissions.
+Push to `portainer-dashboard`. GitHub runs the tests, publishes
+`ghcr.io/daryljtn/redline:latest`, then updates the `deploy` branch. Portainer watches
+that branch, downloads the new image and restarts Redline.
 
-Deploy `deploy/portainer/compose.yaml` from the repository in Portainer. Set
-`REDLINE_LAN_IP`, `REDLINE_DATA_DIR` and `REDLINE_WORKSPACE_DIR` in the stack.
-The dashboard is available at `http://<REDLINE_LAN_IP>:7436/`. Use this option
-on a trusted LAN because HTTP sends the session cookie without encryption.
+**An update restarts Redline, which fails any running job.** Push when nothing important
+is running. Before a change that alters the database, copy the data folder: going back to
+an older image does not undo database changes.
 
-To connect a browser, have an owner call `POST /v1/pairing` on the service
-from inside the container, then open
-`http://<REDLINE_LAN_IP>:7436/pair#pairing_token=<one-time-token>` in the browser.
-Treat the pairing token as a credential. It expires after ten minutes.
+## First-time setup
+
+1. Turn on GitHub Actions for the fork, push, and wait for **Home server image** to pass.
+2. If the package is private, add `ghcr.io` in Portainer under **Registries** with a
+   token that can only read packages.
+3. With no job running, stop the old `redline` container and rename it to `redline-old`.
+4. Add a stack named `redline` from this Git repository, branch `deploy`, path
+   `compose.yaml`. Set `REDLINE_LAN_IP`, `REDLINE_DATA_DIR` and `REDLINE_WORKSPACE_DIR`.
+   Turn on **GitOps updates** with **Polling** and **Re-pull image**.
+5. Once Redline works, remove `redline-old`.
+
+## Go back to an older version
+
+Set `REDLINE_TAG` on the stack to that version's full commit hash and redeploy. Remove it
+to follow `latest` again.
+
+`api.lan_http_host` in `redline.yaml` must match `REDLINE_LAN_IP`. The dashboard is at
+`http://<REDLINE_LAN_IP>:7436/`. Use this only on a trusted LAN, because HTTP sends the
+session cookie without encryption.
+
+To connect a browser, have an owner call `POST /v1/pairing` from inside the container, then
+open `http://<REDLINE_LAN_IP>:7436/pair#pairing_token=<one-time-token>`. Treat the pairing
+token as a credential. It expires after ten minutes.

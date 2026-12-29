@@ -1,0 +1,88 @@
+name: Home server image
+
+# Tests and publishes the image, then updates the `deploy` branch. Portainer
+# watches that branch, so it only updates once the new image is ready.
+on:
+  push:
+    branches: [portainer-dashboard]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: homelab-image
+  cancel-in-progress: true
+
+jobs:
+  go:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: go vet ./...
+      - run: go test ./...
+
+  dashboard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:dashboard
+
+  image:
+    needs: [go, dashboard]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write # Updates the deploy branch.
+      packages: write
+    env:
+      IMAGE: ghcr.io/daryljtn/redline
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build
+        run: |
+          docker build -f deploy/portainer/Dockerfile \
+            --build-arg "REDLINE_COMMIT=$GITHUB_SHA" -t "$IMAGE:$GITHUB_SHA" .
+      - name: Check the programs in the image
+        run: |
+          docker run --rm "$IMAGE:$GITHUB_SHA" sh -ec 'claude --version; codex --version; redline version' | tee versions.txt
+          grep -q "$GITHUB_SHA" versions.txt
+      - name: Publish
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$GITHUB_SHA"
+          docker tag "$IMAGE:$GITHUB_SHA" "$IMAGE:latest"
+          docker push "$IMAGE:latest"
+      - name: Tell Portainer
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          # The branch holds only the compose file and the version it was made for.
+          mkdir "$RUNNER_TEMP/deploy"
+          cp deploy/portainer/compose.yaml "$RUNNER_TEMP/deploy/"
+          echo "$GITHUB_SHA" > "$RUNNER_TEMP/deploy/VERSION"
+          cd "$RUNNER_TEMP/deploy"
+          git init -q -b deploy
+          git add .
+          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com \
+            commit -q -m "Deploy $GITHUB_SHA"
+          git push -q --force "https://x-access-token:$GITHUB_TOKEN@github.com/$GITHUB_REPOSITORY" deploy
