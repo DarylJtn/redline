@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -123,6 +124,9 @@ func (g *durableGateway) handle(method string, params map[string]any) any {
 	case "session.resume":
 		return map[string]any{"pending": []any{state}, "prompts": []any{}}
 	case "prompt.submit":
+		if !slices.Contains(slices.Collect(maps.Values(g.sessions)), text("session_id")) {
+			return rpcFailure{"permission_denied"} // as Hermes answers for a session not opened here
+		}
 		old, known := g.prompts[text("submission_id")]
 		if known && old != text("text") {
 			return rpcFailure{"admission_conflict"}
@@ -527,9 +531,11 @@ type jobGateway struct {
 	// cancelReason is how a cancelled run ends; Hermes may call it complete.
 	cancelReason string
 	lastStatus   string
-	unlisted     bool // the trigger is accepted but no run ever appears
-	logins       int
-	client       hermes.Client
+	// liveExecutions makes the job list name the live run, as Hermes 1.1.2 does.
+	liveExecutions bool
+	unlisted       bool // the trigger is accepted but no run ever appears
+	logins         int
+	client         hermes.Client
 }
 
 func newJobGateway(t *testing.T) *jobGateway {
@@ -549,6 +555,16 @@ func newJobGateway(t *testing.T) *jobGateway {
 		job := map[string]any{"id": "j", "last_run_at": "now", "last_status": g.lastStatus}
 		if g.unlisted {
 			job["latest_execution"], job["live_execution"] = map[string]any{"status": "unknown"}, nil
+		}
+		if g.liveExecutions {
+			job["live_execution"] = nil
+			g.mu.Lock()
+			for _, run := range g.runs {
+				if run["ended_at"] == nil {
+					job["live_execution"] = map[string]any{"id": run["cron_execution_id"]}
+				}
+			}
+			g.mu.Unlock()
 		}
 		writeJSON(w, []map[string]any{job})
 	})
@@ -604,8 +620,12 @@ func (g *jobGateway) settle(verdict string) {
 }
 
 func (g *jobGateway) run(ctx context.Context, change func(*hermes.JobRunRequest)) (hermes.JobRunResult, error) {
+	return g.runEvery(ctx, 10*time.Millisecond, change)
+}
+
+func (g *jobGateway) runEvery(ctx context.Context, interval time.Duration, change func(*hermes.JobRunRequest)) (hermes.JobRunResult, error) {
 	client := g.client
-	client.PollInterval = 10 * time.Millisecond
+	client.PollInterval = interval
 	client.HTTPClient = func(context.Context, domain.RuntimeConnection) (*http.Client, string, error) {
 		g.logins++
 		return &http.Client{Timeout: 100 * time.Millisecond}, g.URL, nil
@@ -836,5 +856,124 @@ func TestRunJobRetryFollowsTheEarlierRun(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Hermes cancels whatever run of the job is live. Once the followed run is
+// over, that can only be somebody else's, such as a scheduled one.
+func TestRunJobCancellationSparesALaterRun(t *testing.T) {
+	g := newJobGateway(t)
+	now := float64(time.Now().Unix())
+	g.runs = []map[string]any{
+		{"id": "scheduled", "started_at": now, "cron_execution_id": "e2"},
+		{"id": "old", "started_at": now - 60, "ended_at": now - 1, "end_reason": "cron_complete", "cron_execution_id": "e1"},
+	}
+	ctx, cancel := context.WithCancelCause(t.Context())
+	time.AfterFunc(50*time.Millisecond, func() { cancel(hermes.ErrCancelled) })
+	time.AfterFunc(150*time.Millisecond, func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.runs[1]["execution_outcome"] = map[string]any{"status": "completed"}
+	})
+	result, err := g.run(ctx, func(request *hermes.JobRunRequest) {
+		request.Previous = domain.ExternalRun{RuntimeConnectionID: "h", RunID: "j", SessionID: "old"}
+	})
+	if err != nil || result.Run.ID != "old" || !g.live() {
+		t.Fatalf("result = %#v, err = %v, scheduled run live = %v, want it left alone", result, err, g.live())
+	}
+}
+
+// Older versions end a cancelled run as "cron_complete" and report no verdict,
+// so it cannot be told apart from finished work and counts as cancelled.
+func TestRunJobCancellationWithoutAVerdictCountsAsCancelled(t *testing.T) {
+	g := newJobGateway(t)
+	now := float64(time.Now().Unix())
+	g.runs = []map[string]any{{"id": "old", "started_at": now}}
+	ctx, cancel := context.WithCancelCause(t.Context())
+	time.AfterFunc(50*time.Millisecond, func() {
+		g.failRuns.Store(1 << 20)
+		cancel(hermes.ErrCancelled)
+		g.mu.Lock()
+		g.runs[0]["ended_at"], g.runs[0]["end_reason"] = now, "cron_complete"
+		g.mu.Unlock()
+		g.failRuns.Store(0)
+	})
+	_, err := g.run(ctx, func(request *hermes.JobRunRequest) {
+		request.Previous = domain.ExternalRun{RuntimeConnectionID: "h", RunID: "j", SessionID: "old"}
+	})
+	if !errors.Is(err, hermes.ErrCancelled) {
+		t.Fatalf("err = %v, want a cancellation", err)
+	}
+}
+
+// The followed run can end, and a scheduled one start, after Redline last read
+// the runs. Hermes names the live run, so the cancellation must check it.
+func TestRunJobCancellationSparesARunRedlineHasNotSeen(t *testing.T) {
+	g := newJobGateway(t)
+	g.liveExecutions = true
+	now := float64(time.Now().Unix())
+	g.runs = []map[string]any{{"id": "old", "started_at": now - 60, "cron_execution_id": "e1"}}
+	ctx, cancel := context.WithCancelCause(t.Context())
+	time.AfterFunc(50*time.Millisecond, func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.runs[0]["ended_at"], g.runs[0]["end_reason"] = now, "cron_complete"
+		g.runs[0]["execution_outcome"] = map[string]any{"status": "completed"}
+		g.runs = append(g.runs, map[string]any{"id": "scheduled", "started_at": now, "cron_execution_id": "e2"})
+		cancel(hermes.ErrCancelled)
+	})
+	result, err := g.runEvery(ctx, time.Minute, func(request *hermes.JobRunRequest) {
+		request.Previous = domain.ExternalRun{RuntimeConnectionID: "h", RunID: "j", SessionID: "old"}
+	})
+	if err != nil || result.Run.ID != "old" || !g.live() {
+		t.Fatalf("result = %#v, err = %v, scheduled run live = %v, want it left alone", result, err, g.live())
+	}
+}
+
+func TestRunJobCancellationStopsTheLiveRunHermesNames(t *testing.T) {
+	g := newJobGateway(t)
+	g.liveExecutions = true
+	ctx, cancel := context.WithCancelCause(t.Context())
+	time.AfterFunc(50*time.Millisecond, func() { cancel(hermes.ErrCancelled) })
+	if _, err := g.run(ctx, nil); !errors.Is(err, hermes.ErrCancelled) || errors.Is(err, hermes.ErrUnconfirmed) || g.live() {
+		t.Fatalf("err = %v, live = %v, want the run stopped", err, g.live())
+	}
+}
+
+// Redline stopped before it recorded which run it started. A later run that
+// failed must not hide the one that did the work.
+func TestRunJobRetryWithoutASessionFindsFinishedWorkBehindAFailedRun(t *testing.T) {
+	now := float64(time.Now().Unix())
+	run := func(id string, age float64, verdict string) map[string]any {
+		return map[string]any{"id": id, "started_at": now - age, "ended_at": now - age + 1, "end_reason": "cron_complete",
+			"cron_execution_id": "e-" + id, "execution_outcome": map[string]any{"status": verdict}}
+	}
+	for name, test := range map[string]struct {
+		runs         []map[string]any
+		wantRun      string
+		wantTriggers int
+	}{
+		"finished, then failed": {[]map[string]any{run("later", 10, "failed"), run("ours", 30, "completed")}, "ours", 0},
+		"all failed":            {[]map[string]any{run("later", 10, "failed"), run("ours", 30, "failed")}, "new", 1},
+		"finished before":       {[]map[string]any{run("ours", 30, "failed"), run("before", 600, "completed")}, "new", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newJobGateway(t)
+			g.runs = test.runs
+			g.trigger = func(w http.ResponseWriter, _ *http.Request) {
+				g.mu.Lock()
+				last := g.runs[len(g.runs)-1]
+				last["ended_at"], last["execution_outcome"] = now, map[string]any{"status": "completed"}
+				g.mu.Unlock()
+				writeJSON(w, map[string]any{"id": "j"})
+			}
+			result, err := g.run(t.Context(), func(request *hermes.JobRunRequest) {
+				request.Previous = domain.ExternalRun{RuntimeConnectionID: "h", RunID: "j"}
+				request.PreviousStartedAt = time.Now().Add(-time.Minute)
+			})
+			if err != nil || result.Run.ID != test.wantRun || g.triggers != test.wantTriggers {
+				t.Fatalf("run = %q, err = %v, triggers = %d, want %q and %d", result.Run.ID, err, g.triggers, test.wantRun, test.wantTriggers)
+			}
+		})
 	}
 }

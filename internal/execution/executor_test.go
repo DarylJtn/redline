@@ -212,6 +212,52 @@ func TestCancellationBeforeTheHarnessStartsStartsNoWork(t *testing.T) {
 	}
 }
 
+func TestOnlyAHermesRetryLearnsAboutItsPreviousRun(t *testing.T) {
+	for harnessType, want := range map[string]string{"hermes": "run", "codex-cli": ""} {
+		t.Run(harnessType, func(t *testing.T) {
+			db, first, task, profile := admittedRun(t, domain.OneOff)
+			at := first.StartedAt.Add(time.Hour)
+			if err := db.UpdateRunExternal(t.Context(), first.ID, domain.ExternalRun{RuntimeConnectionID: "h", RunID: "k", SessionID: "s"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.CompleteRun(t.Context(), first.ID, domain.RunCompletion{State: domain.RunFailed, Error: "lost"}, at); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.SetTaskControl(t.Context(), task.ID, "retry", at); err != nil {
+				t.Fatal(err)
+			}
+			retry, err := db.AdmitTask(t.Context(), "retry", task.ID, "codex-main", "abc", at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			profile.HarnessType = harnessType
+			var got string
+			executor := execution.Executor{
+				Store: db, OutputDirectory: t.TempDir(), Now: steppedClock(retry.StartedAt),
+				Workspaces: &fakeWorkspaces{workspace: domain.Workspace{Directory: t.TempDir()}},
+				Harness: harnessFunc(func(request harness.Request) {
+					if request.PreviousRun != nil {
+						got = request.PreviousRun.ID
+					}
+				}),
+			}
+			if err := executor.Execute(t.Context(), retry, task, profile); err != nil {
+				t.Fatal(err)
+			}
+			if got != want {
+				t.Fatalf("previous run = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+type harnessFunc func(harness.Request)
+
+func (f harnessFunc) Run(_ context.Context, request harness.Request) (harness.Result, error) {
+	f(request)
+	return harness.Result{}, nil
+}
+
 type cancellingWorkspaces struct {
 	*fakeWorkspaces
 	cancel func()

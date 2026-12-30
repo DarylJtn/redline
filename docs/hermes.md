@@ -45,8 +45,11 @@ the run as unconfirmed.
   again only if the earlier attempt ended without finishing. If Hermes itself lost track of the
   work, retries keep failing; check the session, then edit the prompt or create a new task. On the
   older protocol the first retry stops with a message to check, and the second starts again.
+  If Redline stopped before it recorded which job run it started, any run of that job that has
+  finished since then counts as the work.
 - **Cancel.** `POST /v1/runs/{id}/cancel` stops the Hermes turn or job, then ends the run as failed.
   Work that had already finished when the stop reached Hermes is kept and recorded as completed.
+  Hermes cancels a job, not one run of it, so Redline first checks that the live run is its own.
 - **Hermes crashes.** A chat that was working when Hermes died ends as unconfirmed. An existing job
   ends with the verdict Hermes gives it after its restart, normally failed.
 - **Sign-ins.** Hermes allows ten password sign-ins a minute from one address. A Redline run needs

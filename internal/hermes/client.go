@@ -2,6 +2,7 @@ package hermes
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -245,6 +247,11 @@ func (r JobRun) verdict() string {
 	return ""
 }
 
+// finished is true for a run that did its work, as far as its own record tells.
+func (r JobRun) finished() bool {
+	return r.verdict() == "completed" || r.verdict() == "" && r.EndedAt != nil && successfulJobEnd(r.EndReason)
+}
+
 func (r JobRun) over() bool { return r.ID != "" && (r.EndedAt != nil || r.verdict() != "") }
 
 type JobRunResult struct {
@@ -456,12 +463,19 @@ func (c Client) RunJob(ctx context.Context, request JobRunRequest) (JobRunResult
 		})
 	}
 	watch := jobWatch{client: c, request: request, httpClient: httpClient, baseURL: baseURL, record: record,
-		job: Job{ID: request.JobID}, known: make(map[string]struct{}, len(before))}
+		job: Job{ID: request.JobID}, known: make(map[string]struct{}, len(before)), knownExecutions: make(map[string]struct{}, len(before))}
 	for _, run := range before {
 		watch.known[run.ID] = struct{}{}
+		if run.ExecutionID != "" {
+			watch.knownExecutions[run.ExecutionID] = struct{}{}
+		}
 	}
 	if request.Previous.RunID == request.JobID {
-		if earlier, found := earlierJobRun(before, request); found {
+		earlierRuns := earlierJobRuns(before, request)
+		if len(earlierRuns) == 0 && request.Previous.SessionID != "" {
+			return JobRunResult{}, unresolvable(request.Previous, request.OnExternalStarted)
+		}
+		for _, earlier := range earlierRuns {
 			if err := record(earlier.ID); err != nil {
 				return JobRunResult{}, fmt.Errorf("record Hermes job session: %w", err)
 			}
@@ -470,10 +484,9 @@ func (c Client) RunJob(ctx context.Context, request JobRunRequest) (JobRunResult
 			if err == nil || !earlier.over() || ctx.Err() != nil || errors.Is(err, ErrUnconfirmed) {
 				return result, err
 			}
-			// The earlier run is over and failed: start the job again.
+			// This run is over and failed. Start the job again only when no
+			// other candidate did the work.
 			watch.tracked, watch.superseded = JobRun{}, false
-		} else if request.Previous.SessionID != "" {
-			return JobRunResult{}, unresolvable(request.Previous, request.OnExternalStarted)
 		}
 	}
 	if ctx.Err() != nil {
@@ -490,23 +503,33 @@ func (c Client) RunJob(ctx context.Context, request JobRunRequest) (JobRunResult
 	return watch.follow(ctx)
 }
 
-// earlierJobRun finds the run an unconfirmed attempt started: the recorded
-// session, or else the newest run since that attempt began.
-func earlierJobRun(runs []JobRun, request JobRunRequest) (JobRun, bool) {
-	var newest JobRun
+// earlierJobRuns finds the run an unconfirmed attempt started: the recorded
+// session, or else every run since that attempt began, because nothing tells
+// which of them it started. Finished work comes first, then the newest.
+func earlierJobRuns(runs []JobRun, request JobRunRequest) []JobRun {
+	var found []JobRun
 	since := float64(request.PreviousStartedAt.Unix())
 	for _, run := range runs {
 		if request.Previous.SessionID != "" {
 			if run.ID == request.Previous.SessionID {
-				return run, true
+				return []JobRun{run}
 			}
 			continue
 		}
-		if (!run.over() || run.StartedAt >= since) && (newest.ID == "" || run.StartedAt > newest.StartedAt) {
-			newest = run
+		if !run.over() || run.StartedAt >= since {
+			found = append(found, run)
 		}
 	}
-	return newest, newest.ID != ""
+	slices.SortStableFunc(found, func(a, b JobRun) int {
+		if a.finished() != b.finished() {
+			if a.finished() {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(b.StartedAt, a.StartedAt)
+	})
+	return found
 }
 
 // jobWatch follows one job run to its end. The trigger is sent once, before
@@ -519,7 +542,11 @@ type jobWatch struct {
 	record     func(sessionID string) error
 	job        Job
 	known      map[string]struct{}
-	tracked    JobRun
+	// knownExecutions are the executions of the runs in known.
+	knownExecutions map[string]struct{}
+	// stopping is the execution a cancellation was sent for.
+	stopping string
+	tracked  JobRun
 	// superseded is true once the job has a newer run than the tracked one.
 	// The job's own status then describes that newer run.
 	superseded bool
@@ -543,14 +570,6 @@ func (w *jobWatch) follow(ctx context.Context) (JobRunResult, error) {
 			work, cancelled = context.WithoutCancel(ctx), nil
 			stop, stopBy = context.Cause(ctx), time.Now().Add(orDefault(w.client.StopLimit, defaultStopLimit))
 		}
-		if stop != nil {
-			// Repeated until the run has ended: the first attempt can
-			// arrive before Hermes has registered the run.
-			_ = postJSON(work, w.httpClient, w.baseURL+"/api/cron/jobs/"+url.PathEscape(w.request.JobID)+"/cancel", &struct{}{})
-			if time.Now().After(stopBy) {
-				return JobRunResult{Job: w.job, Run: w.tracked}, w.unconfirmed(errors.Join(stop, errors.New("Hermes did not confirm the stop in time")))
-			}
-		}
 		select {
 		case result := <-w.answer:
 			w.answer = nil
@@ -566,6 +585,16 @@ func (w *jobWatch) follow(ctx context.Context) (JobRunResult, error) {
 				lost, lostSince = result.err, time.Now()
 			}
 		default:
+		}
+		if stop != nil {
+			// Repeated until the run has ended: the first attempt can
+			// arrive before Hermes has registered the run.
+			if w.ownRunLive(work) {
+				_ = postJSON(work, w.httpClient, w.baseURL+"/api/cron/jobs/"+url.PathEscape(w.request.JobID)+"/cancel", &struct{}{})
+			}
+			if time.Now().After(stopBy) {
+				return JobRunResult{Job: w.job, Run: w.tracked}, w.unconfirmed(errors.Join(stop, errors.New("Hermes did not confirm the stop in time")))
+			}
 		}
 		// Read before the runs, so that a run ending in between is seen below.
 		idle := false
@@ -640,6 +669,47 @@ func (w *jobWatch) follow(ctx context.Context) (JobRunResult, error) {
 		}
 		sleep(work, cancelled, interval)
 	}
+}
+
+// ownRunLive is true while a cancellation would stop the followed run. Hermes
+// cancels whatever run of the job is live, which can be a newer, scheduled one,
+// so its live execution is compared first. Versions that do not report it are
+// judged by the last known state of the run.
+func (w *jobWatch) ownRunLive(ctx context.Context) bool {
+	if w.tracked.over() {
+		return false
+	}
+	var jobs []struct {
+		ID   string          `json:"id"`
+		Live json.RawMessage `json:"live_execution"`
+	}
+	if err := getJSON(ctx, w.httpClient, w.baseURL+"/api/cron/jobs", &jobs); err != nil {
+		// A list too large to read must not make the run impossible to stop.
+		return errors.Is(err, errResponseTooLarge)
+	}
+	for _, job := range jobs {
+		if job.ID != w.request.JobID || len(job.Live) == 0 {
+			continue
+		}
+		var live struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(job.Live, &live) != nil || live.ID == "" {
+			return false // nothing is running
+		}
+		if w.tracked.ExecutionID != "" {
+			return live.ID == w.tracked.ExecutionID
+		}
+		// The run is not listed yet, so this is it, unless it was there before.
+		if _, existed := w.knownExecutions[live.ID]; existed && w.tracked.ID == "" {
+			return false
+		}
+		if w.stopping == "" {
+			w.stopping = live.ID
+		}
+		return live.ID == w.stopping
+	}
+	return true
 }
 
 // idle is true when Hermes reports that nothing is working on the job. Versions

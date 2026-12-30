@@ -188,6 +188,11 @@ func (c Client) runDurable(ctx context.Context, request RunRequest, gateway *gat
 func (r *durableRun) fresh() {
 	r.key, r.sessionID, r.admission = submissionPrefix+r.request.RunID, "", ""
 	r.adopted, r.submitted = false, false
+	if r.gateway != nil {
+		// This connection is subscribed to the earlier session, not to the
+		// one that must be created now.
+		r.gateway.attached = false
+	}
 }
 
 func (r *durableRun) disconnect() {
@@ -372,7 +377,6 @@ func (r *durableRun) advance(ctx context.Context, stopping func(error)) (receipt
 		if err := r.attach(ctx, stopping); err != nil {
 			return receipt{}, err
 		}
-		r.gateway.attached = true
 	}
 	if r.admission == "" && r.stop == nil {
 		if err := r.submit(ctx); err != nil {
@@ -428,6 +432,7 @@ func (r *durableRun) attach(ctx context.Context, stopping func(error)) error {
 			return &rpcError{Method: "session.create", Message: "empty session id"}
 		}
 		r.sessionID = session.SessionID
+		r.gateway.attached = true
 		return r.record()
 	}
 	var snapshot struct {
@@ -444,6 +449,7 @@ func (r *durableRun) attach(ctx context.Context, stopping func(error)) error {
 	}, &snapshot); err != nil {
 		return fmt.Errorf("reopen Hermes session %s: %w", r.sessionID, err)
 	}
+	r.gateway.attached = true
 	r.gateway.turns = snapshot.Pending
 	for _, prompt := range snapshot.Prompts {
 		if !prompt.Optional {
