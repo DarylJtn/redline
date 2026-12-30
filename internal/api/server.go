@@ -2265,7 +2265,7 @@ func (s *Server) deleteTask(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) taskControl(w http.ResponseWriter, r *http.Request) {
 	control := r.PathValue("control")
-	if control != "enable" && control != "disable" && control != "retry" {
+	if !slices.Contains([]string{"enable", "disable", "retry", "cancel", "restore"}, control) {
 		writeJSON(w, http.StatusNotFound, problem{Error: "unknown task control"})
 		return
 	}

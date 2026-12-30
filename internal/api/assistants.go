@@ -58,6 +58,7 @@ type assistantTaskView struct {
 	Type               domain.TaskType  `json:"type"`
 	State              domain.TaskState `json:"state"`
 	Enabled            bool             `json:"enabled"`
+	CancelledAt        *time.Time       `json:"cancelled_at,omitempty"`
 	LastStartedAt      *time.Time       `json:"last_started_at,omitempty"`
 	LastCompletedAt    *time.Time       `json:"last_completed_at,omitempty"`
 	CreatedAt          time.Time        `json:"created_at"`
@@ -66,7 +67,7 @@ type assistantTaskView struct {
 func viewAssistantTask(task domain.Task, prompt bool) assistantTaskView {
 	view := assistantTaskView{
 		ID: task.ID, Name: task.Name, Priority: task.Priority, ExecutionProfileID: task.ExecutionProfileID,
-		Type: task.Type, State: task.State, Enabled: task.Enabled,
+		Type: task.Type, State: task.State, Enabled: task.Enabled, CancelledAt: task.CancelledAt,
 		LastStartedAt: task.LastStartedAt, LastCompletedAt: task.LastCompletedAt, CreatedAt: task.CreatedAt,
 	}
 	if prompt {

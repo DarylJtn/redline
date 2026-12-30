@@ -108,7 +108,7 @@ type taskUpdateInput struct {
 
 type taskControlInput struct {
 	ID      string `json:"id" jsonschema:"task ID"`
-	Control string `json:"control" jsonschema:"enable, disable, or retry"`
+	Control string `json:"control" jsonschema:"enable, disable, retry, cancel, or restore"`
 }
 
 type providerControlInput struct {
@@ -239,6 +239,7 @@ type taskView struct {
 	RequireRepoChange            bool                `json:"require_repo_change"`
 	Enabled                      bool                `json:"enabled"`
 	State                        domain.TaskState    `json:"state"`
+	CancelledAt                  *time.Time          `json:"cancelled_at,omitempty"`
 	LastStartedAt                *time.Time          `json:"last_started_at,omitempty"`
 	LastCompletedAt              *time.Time          `json:"last_completed_at,omitempty"`
 	LastSuccessfulSourceRevision string              `json:"last_successful_source_revision,omitempty"`
@@ -312,7 +313,7 @@ func New(client apiclient.Client) *mcp.Server {
 	mcp.AddTool(result, mutationTool("redline_task_update", "Update task",
 		"Update scheduling or instruction fields on an existing task.", true, true, false), s.taskUpdate)
 	mcp.AddTool(result, mutationTool("redline_task_control", "Control task",
-		"Enable, disable, or retry an existing task.", false, false, false), s.taskControl)
+		"Enable, disable, retry, cancel, or restore an existing task. A cancelled task never runs; restore returns it to disabled.", false, false, false), s.taskControl)
 	mcp.AddTool(result, mutationTool("redline_task_delete", "Delete task",
 		"Permanently delete a task that has never run. The service rejects deletion of a running task or one with run history; disable it instead.", true, false, false), s.taskDelete)
 	mcp.AddTool(result, mutationTool("redline_profile_create", "Create execution profile",
@@ -551,8 +552,8 @@ func (s *server) taskUpdate(ctx context.Context, _ *mcp.CallToolRequest, input t
 }
 
 func (s *server) taskControl(ctx context.Context, _ *mcp.CallToolRequest, input taskControlInput) (*mcp.CallToolResult, Output, error) {
-	if !oneOf(input.Control, "enable", "disable", "retry") {
-		return nil, Output{}, fmt.Errorf("control must be enable, disable, or retry")
+	if !oneOf(input.Control, "enable", "disable", "retry", "cancel", "restore") {
+		return nil, Output{}, fmt.Errorf("control must be enable, disable, retry, cancel, or restore")
 	}
 	var item domain.Task
 	path := "/v1/tasks/" + url.PathEscape(input.ID) + "/" + input.Control
@@ -863,7 +864,7 @@ func viewTask(item domain.Task, includePrompt bool) taskView {
 		QueueSequence: item.QueueSequence, ExecutionProfileID: item.ExecutionProfileID, AllowedProfileIDs: item.AllowedProfileIDs,
 		RuntimeJobID: item.RuntimeJobID,
 		Type:         item.Type, DispatchTier: item.DispatchTier, MinInterval: item.MinInterval.String(), FiresaleMinInterval: item.FiresaleMinInterval.String(),
-		RequireRepoChange: item.RequireRepoChange, Enabled: item.Enabled, State: item.State,
+		RequireRepoChange: item.RequireRepoChange, Enabled: item.Enabled, State: item.State, CancelledAt: item.CancelledAt,
 		LastStartedAt: item.LastStartedAt, LastCompletedAt: item.LastCompletedAt,
 		LastSuccessfulSourceRevision: item.LastSuccessfulSourceRevision,
 	}

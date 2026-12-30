@@ -32,6 +32,7 @@ To see what this fork adds: `git log --oneline v0.1.14..working` (fetch upstream
 | Optional shared jobs: Claude or ChatGPT can take the same queued job | One queue, done by whichever has allowance to spare. Its two database columns have no migration numbers either |
 | Optional limited keys for assistants, with MCP over HTTP at `/mcp` | Hermes can read the backlog and add drafts without a key that controls everything. Its two tables have no migration numbers either |
 | Password sign-in for the dashboard, with a page of signed-in devices | Pairing needed a one-time link made inside the container. Its table has no migration number either |
+| Homepage split into Inbound (to do) and Outbound (done), with Cancel and Restore for jobs | One mixed table was hard to read. A cancelled job is a disabled job with a time in `cancelled_at`, which has no migration number either |
 | Docker image with both Codex and Claude Code | Jobs use both |
 | Automatic build and Portainer deployment | Pushing is the only step |
 

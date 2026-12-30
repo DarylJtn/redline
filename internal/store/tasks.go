@@ -339,9 +339,18 @@ func (d *DB) SetTaskControl(ctx context.Context, id, action string, now time.Tim
 		result, err = tx.ExecContext(ctx, `UPDATE tasks SET enabled = 0, state = 'disabled', updated_at = ?
 WHERE id = ? AND state != 'running'`, formatTime(now), id)
 	case "enable":
-		result, err = tx.ExecContext(ctx, `UPDATE tasks SET enabled = 1,
+		result, err = tx.ExecContext(ctx, `UPDATE tasks SET enabled = 1, cancelled_at = NULL,
 state = CASE WHEN state = 'disabled' THEN 'queued' ELSE state END, updated_at = ?
 WHERE id = ?`, formatTime(now), id)
+	case "cancel":
+		// A cancelled job stays disabled, so nothing can start it. The time tells it
+		// apart from a draft.
+		result, err = tx.ExecContext(ctx, `UPDATE tasks SET enabled = 0, state = 'disabled', cancelled_at = ?, updated_at = ?
+WHERE id = ? AND state IN ('queued', 'failed', 'disabled') AND cancelled_at IS NULL`, formatTime(now), formatTime(now), id)
+	case "restore":
+		// Back to switched off, not queued, so restoring never starts a job by itself.
+		result, err = tx.ExecContext(ctx, `UPDATE tasks SET cancelled_at = NULL, updated_at = ?
+WHERE id = ? AND cancelled_at IS NOT NULL`, formatTime(now), id)
 	case "retry":
 		var sequence int64
 		if err = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(queue_sequence), 0) + 1 FROM tasks`).Scan(&sequence); err == nil {
@@ -581,7 +590,7 @@ WHERE provider_account_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`, provid
 
 const taskSelect = `SELECT t.id, t.name, t.prompt, t.prompt_file, t.priority,
 t.queue_sequence, t.execution_profile_id, t.runtime_job_id, t.task_type, t.min_interval_ns, t.firesale_min_interval_ns, t.dispatch_tier,
-t.require_repo_change, t.asap, t.allowed_profiles_json, t.enabled, t.state, t.last_started_at, t.last_completed_at,
+t.require_repo_change, t.asap, t.allowed_profiles_json, t.enabled, t.state, t.cancelled_at, t.last_started_at, t.last_completed_at,
 t.last_successful_source_revision, t.created_at, t.updated_at FROM tasks t`
 
 type scanner interface{ Scan(...any) error }
@@ -590,12 +599,12 @@ func scanTask(row scanner) (domain.Task, error) {
 	var task domain.Task
 	var minInterval, firesaleInterval int64
 	var requireChange, enabled bool
-	var lastStarted, lastCompleted sql.NullString
+	var cancelled, lastStarted, lastCompleted sql.NullString
 	var created, updated, allowedJSON string
 	err := row.Scan(
 		&task.ID, &task.Name, &task.Prompt, &task.PromptFile, &task.Priority,
 		&task.QueueSequence, &task.ExecutionProfileID, &task.RuntimeJobID, &task.Type, &minInterval, &firesaleInterval, &task.DispatchTier,
-		&requireChange, &task.Asap, &allowedJSON, &enabled, &task.State, &lastStarted, &lastCompleted,
+		&requireChange, &task.Asap, &allowedJSON, &enabled, &task.State, &cancelled, &lastStarted, &lastCompleted,
 		&task.LastSuccessfulSourceRevision, &created, &updated,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -619,6 +628,13 @@ func scanTask(row scanner) (domain.Task, error) {
 	}
 	if task.UpdatedAt, parseErr = parseStoredTime(updated); parseErr != nil {
 		return domain.Task{}, parseErr
+	}
+	if cancelled.Valid {
+		value, err := parseStoredTime(cancelled.String)
+		if err != nil {
+			return domain.Task{}, err
+		}
+		task.CancelledAt = &value
 	}
 	if lastStarted.Valid {
 		value, err := parseStoredTime(lastStarted.String)

@@ -146,6 +146,7 @@ type Task struct {
 	Asap                         bool          `json:"asap,omitempty"` // skips late_window only
 	Enabled                      bool          `json:"enabled"`
 	State                        TaskState     `json:"state"`
+	CancelledAt                  *time.Time    `json:"cancelled_at,omitempty"` // set on a disabled job its owner no longer wants
 	LastStartedAt                *time.Time    `json:"last_started_at,omitempty"`
 	LastCompletedAt              *time.Time    `json:"last_completed_at,omitempty"`
 	LastSuccessfulSourceRevision string        `json:"last_successful_source_revision,omitempty"`

@@ -82,27 +82,25 @@
       </div>
     </section>
 
-    <section class="panel queue-panel">
-      <div class="section-head">
-        <div><p class="eyebrow">DISPATCH QUEUE</p><h1>Scheduled jobs</h1></div>
-        <div class="section-actions"><span id="task-count" class="count">0 jobs</span><button id="manage-profiles" class="quiet-button" type="button">Profiles</button><button id="new-task" class="primary-button" type="button">+ New job</button></div>
-      </div>
-      <div class="table-wrap"><table>
-        <thead><tr><th>Priority</th><th>Job</th><th>Run when</th><th>Route</th><th>Recurrence</th><th>Status</th><th><span class="sr-only">Actions</span></th></tr></thead>
-        <tbody id="tasks-body"><tr><td colspan="7" class="empty">Loading queue…</td></tr></tbody>
-      </table></div>
-    </section>
-
-    <div class="lower-grid">
-      <section class="panel">
-        <div class="section-head"><div><p class="eyebrow">RESULTS &amp; ARTIFACTS</p><h2>Activity</h2></div><div class="section-actions"><span id="run-count" class="count">0 runs</span><button id="mark-runs-read" class="quiet-button compact-button" type="button" hidden>Mark all read</button></div></div>
-        <div id="runs-list" class="activity-list"><p class="empty">Loading runs…</p></div>
+    <div class="queues">
+      <section class="panel" aria-labelledby="inbound-title">
+        <div class="section-head">
+          <div><p class="eyebrow">TO DO</p><h1 id="inbound-title">Inbound</h1></div>
+          <div class="section-actions"><span id="task-count" class="count">0 to do</span><button id="manage-profiles" class="quiet-button" type="button">Profiles</button><button id="new-task" class="primary-button" type="button">+ New job</button></div>
+        </div>
+        <div id="tasks-body"><p class="empty">Loading queue…</p></div>
       </section>
-      <section class="panel">
-        <div class="section-head"><div><p class="eyebrow">SCHEDULER TRACE</p><h2>Decisions</h2></div><span id="attempt-count" class="count">0 events</span></div>
-        <div id="attempts-list" class="activity-list"><p class="empty">Loading decisions…</p></div>
+      <section class="panel" aria-labelledby="outbound-title">
+        <div class="section-head">
+          <div><p class="eyebrow">DONE</p><h1 id="outbound-title">Outbound</h1></div>
+          <div class="section-actions"><span id="run-count" class="count">0 finished</span><button id="mark-runs-read" class="quiet-button compact-button" type="button" hidden>Mark all read</button></div>
+        </div>
+        <div id="runs-list"><p class="empty">Loading runs…</p></div>
       </section>
     </div>
+    <details id="decisions" class="panel queue-fold"><summary>Scheduler decisions <span id="attempt-count" class="count">0 events</span></summary>
+      <div id="attempts-list" class="activity-list"><p class="empty">Loading decisions…</p></div>
+    </details>
     </div>
 
     <footer class="product-footer">
@@ -245,7 +243,7 @@
         <label id="task-schedule-field" class="check-field field-wide" hidden><input type="checkbox" id="task-schedule"><span>Enable automatic scheduling for this first job and future enabled jobs</span></label>
         <label id="task-enabled-field" class="check-field field-wide"><input id="task-enabled" type="checkbox" checked><span>Enabled after creation</span></label>
       </div>
-      <div class="form-footer"><div><button id="delete-task" class="danger-button" type="button" hidden>Delete</button><button id="toggle-task" class="quiet-button" type="button" hidden>Disable</button></div><div><button id="cancel-task" class="quiet-button" type="button">Cancel</button><button id="save-task" class="primary-button" type="submit">Save job</button></div></div>
+      <div class="form-footer"><div><button id="delete-task" class="danger-button" type="button" hidden>Delete</button><button id="toggle-task" class="quiet-button" type="button" hidden>Disable</button><button id="drop-task" class="quiet-button" type="button" hidden>Cancel job</button></div><div><button id="cancel-task" class="quiet-button" type="button">Cancel</button><button id="save-task" class="primary-button" type="submit">Save job</button></div></div>
     </form>
   </dialog>
 

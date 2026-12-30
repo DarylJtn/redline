@@ -451,11 +451,11 @@ async function loadDashboard(page, options = {}) {
       const enabled = body.enabled !== false;
       const task = { ...body, id: 'created-task', enabled, state: enabled ? 'queued' : 'disabled' }; state.tasks[task.id] = task; return json(201, task);
     }
-    const taskMatch = url.pathname.match(/^\/v1\/tasks\/([^/]+)(?:\/(enable|disable|retry))?$/);
+    const taskMatch = url.pathname.match(/^\/v1\/tasks\/([^/]+)(?:\/(enable|disable|retry|cancel|restore))?$/);
     if (taskMatch) {
       const id = decodeURIComponent(taskMatch[1]), control = taskMatch[2], task = state.tasks[id];
       if (method === 'GET') return task ? json(200, task) : json(404, { error: 'task not found' });
-      if (method === 'POST' && control) { state.requests.push({ method, path: url.pathname }); task.enabled = control !== 'disable'; task.state = task.enabled ? 'queued' : 'disabled'; return json(200, task); }
+      if (method === 'POST' && control) { state.requests.push({ method, path: url.pathname }); task.enabled = ['enable','retry'].includes(control); task.state = task.enabled ? 'queued' : 'disabled'; task.cancelled_at = control === 'cancel' ? FIXTURE_NOW : undefined; return json(200, task); }
       if (method === 'DELETE') return json(409, { error: 'task has run history' });
       if (method === 'PATCH') { const body = request.postDataJSON(); state.requests.push({ method, path: url.pathname, body }); Object.assign(task, body); return json(200, task); }
     }
@@ -469,7 +469,7 @@ async function loadDashboard(page, options = {}) {
 
   await page.goto(`http://redline.test${state.path || '/'}`);
 	if (state.waitForReady) {
-		await expect(page.getByRole('heading', { name: 'Scheduled jobs' })).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'Inbound' })).toBeVisible();
 		await expect(page.locator('#tasks-body').getByText('Audit authentication')).toBeVisible();
 	}
   return state;

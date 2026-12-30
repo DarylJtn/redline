@@ -115,7 +115,7 @@ func TestCandidatesConsumesProviderAPI(t *testing.T) {
 func TestTaskUsageIncludesDispatchAndControls(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	exit := cli.Run([]string{"task"}, &stdout, &stderr, time.Now)
-	if exit != 1 || !strings.Contains(stderr.String(), "enable|disable|retry|dispatch|delete") {
+	if exit != 1 || !strings.Contains(stderr.String(), "enable|disable|retry|dispatch|delete|cancel|restore") {
 		t.Fatalf("exit=%d stdout=%s stderr=%s", exit, stdout.String(), stderr.String())
 	}
 }

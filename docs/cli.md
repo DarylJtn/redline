@@ -262,6 +262,8 @@ redline task list
 redline task enable add-tests
 redline task disable add-tests
 redline task retry add-tests
+redline task cancel add-tests
+redline task restore add-tests
 redline task dispatch add-tests
 redline task delete add-tests
 redline candidates --provider codex-main
