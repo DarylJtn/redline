@@ -3,6 +3,7 @@ package execution
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 	"github.com/croutoncreations/redline/internal/activity"
 	"github.com/croutoncreations/redline/internal/domain"
 	"github.com/croutoncreations/redline/internal/harness"
+	"github.com/croutoncreations/redline/internal/store"
 	"github.com/croutoncreations/redline/internal/workspace"
 )
 
@@ -47,6 +49,9 @@ type Executor struct {
 	UsageRecorder   UsageRecorder
 	OutputDirectory string
 	Now             func() time.Time
+	// HarnessContext optionally makes the harness of one run cancellable. The
+	// returned function is called when the harness has ended.
+	HarnessContext func(context.Context, domain.Run, domain.ExecutionProfile) (context.Context, func())
 }
 
 func (e Executor) Execute(
@@ -55,6 +60,12 @@ func (e Executor) Execute(
 	task domain.Task,
 	profile domain.ExecutionProfile,
 ) error {
+	harnessCtx, harnessEnded := ctx, func() {}
+	if e.HarnessContext != nil {
+		// First, so that a run can be cancelled as soon as it is reported.
+		harnessCtx, harnessEnded = e.HarnessContext(ctx, run, profile)
+	}
+	defer harnessEnded()
 	e.recordEvent(ctx, run.ID, domain.RunEventStarted, map[string]any{
 		"task": map[string]any{
 			"id": task.ID, "name": task.Name, "type": task.Type,
@@ -144,9 +155,14 @@ func (e Executor) Execute(
 		"harness_args": profile.HarnessArgs, "model": profile.Model,
 		"working_directory": prepared.Directory,
 	})
-	harnessResult, harnessErr := e.Harness.Run(ctx, harness.Request{
-		Now:   e.now,
-		RunID: run.ID, OutputDirectory: e.OutputDirectory,
+	previousRun, previousErr := e.previousRun(ctx, run, profile)
+	if previousErr != nil {
+		log.Printf("redline run %s previous run lookup failed: %v", run.ID, previousErr)
+	}
+	harnessResult, harnessErr := e.runHarness(harnessCtx, previousErr, harness.Request{
+		PreviousRun: previousRun,
+		Now:         e.now,
+		RunID:       run.ID, OutputDirectory: e.OutputDirectory,
 		Task: task, Profile: profile, Workspace: prepared,
 		OnExternalStarted: func(external domain.ExternalRun) error {
 			if externalStore, ok := e.Store.(interface {
@@ -160,6 +176,7 @@ func (e Executor) Execute(
 			return nil
 		},
 	})
+	harnessEnded()
 	if e.UsageRecorder != nil && harnessResult.OutputFile != "" {
 		inserted, usageErr := e.UsageRecorder.RecordRunUsage(ctx, run, profile, harnessResult.OutputFile, e.now().UTC())
 		if usageErr != nil {
@@ -255,6 +272,36 @@ func (e Executor) Execute(
 		Artifacts: activityResult.Artifacts, Warnings: activityResult.Warnings,
 		ActualProvider: activityResult.ActualProvider, ActualModel: activityResult.ActualModel,
 	})
+}
+
+// previousRun finds the earlier attempt a Hermes retry must check first.
+func (e Executor) previousRun(ctx context.Context, run domain.Run, profile domain.ExecutionProfile) (*domain.Run, error) {
+	runs, ok := e.Store.(interface {
+		PreviousRun(ctx context.Context, taskID, runID string) (domain.Run, error)
+	})
+	if !ok || profile.HarnessType != "hermes" {
+		return nil, nil
+	}
+	previous, err := runs.PreviousRun(ctx, run.TaskID, run.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &previous, nil
+}
+
+// runHarness does not start when it is unknown whether an earlier attempt may
+// still be working.
+func (e Executor) runHarness(ctx context.Context, previousErr error, request harness.Request) (harness.Result, error) {
+	if previousErr != nil {
+		return harness.Result{ExitCode: -1}, fmt.Errorf("check the task's previous run: %w", previousErr)
+	}
+	if ctx.Err() != nil {
+		return harness.Result{ExitCode: -1}, fmt.Errorf("%w; no work was started", context.Cause(ctx))
+	}
+	return e.Harness.Run(ctx, request)
 }
 
 func (e Executor) complete(

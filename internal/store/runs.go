@@ -359,6 +359,15 @@ func (d *DB) GetRun(ctx context.Context, runID string) (domain.Run, error) {
 	return scanRun(d.db.QueryRowContext(ctx, runSelect+` WHERE id = ?`, runID))
 }
 
+// PreviousRun returns the task's latest earlier run that either finished its
+// work or recorded an external identity before starting some. Runs that failed
+// earlier than that started nothing, so they say nothing about the work.
+func (d *DB) PreviousRun(ctx context.Context, taskID, runID string) (domain.Run, error) {
+	return scanRun(d.db.QueryRowContext(ctx, runSelect+`
+ WHERE task_id = ? AND id <> ? AND (state = 'completed' OR external_run_id <> '' OR external_session_id <> '')
+ ORDER BY started_at DESC, rowid DESC LIMIT 1`, taskID, runID))
+}
+
 func (d *DB) ListRuns(ctx context.Context, limit int) ([]domain.Run, error) {
 	if limit <= 0 {
 		limit = 50

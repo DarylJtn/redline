@@ -45,6 +45,19 @@ type Request struct {
 	Profile           domain.ExecutionProfile
 	Workspace         domain.Workspace
 	OnExternalStarted func(domain.ExternalRun) error
+	// PreviousRun is the task's latest earlier run that may have started
+	// work in an external runtime, or nil.
+	PreviousRun *domain.Run
+}
+
+// unconfirmedRun returns the previous run when it reached the same connection
+// and left open whether its work finished.
+func (r Request) unconfirmedRun(connection domain.RuntimeConnection) domain.Run {
+	if previous := r.PreviousRun; previous != nil && previous.State == domain.RunFailed &&
+		previous.External.RuntimeConnectionID == connection.ID && hermes.OutcomeUnconfirmed(previous.Error) {
+		return *previous
+	}
+	return domain.Run{}
 }
 
 func ResultFilePath(outputDirectory, runID string) string {
@@ -249,7 +262,9 @@ func (a Adapter) runHermesJob(
 	if err != nil {
 		return result, fmt.Errorf("load Hermes runtime connection: %w", err)
 	}
+	previous := request.unconfirmedRun(connection)
 	jobResult, err := a.Hermes.RunJob(ctx, hermes.JobRunRequest{
+		Previous: previous.External, PreviousStartedAt: previous.StartedAt,
 		Connection:        connection,
 		JobID:             request.Task.RuntimeJobID,
 		OnExternalStarted: request.OnExternalStarted,
@@ -317,6 +332,7 @@ func (a Adapter) runHermes(
 	runResult, err := a.Hermes.Run(ctx, hermes.RunRequest{
 		RunID: request.RunID, Prompt: prompt, Connection: connection, Context: agentContext,
 		Model: model, Provider: provider, OnExternalStarted: request.OnExternalStarted,
+		Previous: request.unconfirmedRun(connection).External,
 	})
 	if err != nil {
 		result.ExitCode = 1
