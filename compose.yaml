@@ -1,0 +1,12 @@
+name: redline-home
+services:
+  redline:
+    # Set REDLINE_TAG to a full commit hash to go back to that version.
+    image: ghcr.io/daryljtn/redline:${REDLINE_TAG:-latest}
+    container_name: redline
+    restart: unless-stopped
+    ports:
+      - "${REDLINE_LAN_IP:?Set REDLINE_LAN_IP}:7436:7436"
+    volumes:
+      - "${REDLINE_DATA_DIR:?Set REDLINE_DATA_DIR}:/data"
+      - "${REDLINE_WORKSPACE_DIR:?Set REDLINE_WORKSPACE_DIR}:/workspace"
