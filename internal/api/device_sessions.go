@@ -23,10 +23,11 @@ type principal struct {
 	deviceID  string
 	viaCookie bool
 	legacy    bool
+	assistant *store.Assistant // set only for a limited assistant key
 	token     string
 }
 
-func (p principal) valid() bool { return p.owner || p.deviceID != "" || p.legacy }
+func (p principal) valid() bool { return p.owner || p.deviceID != "" || p.legacy || p.assistant != nil }
 
 func requestPrincipal(r *http.Request) principal {
 	p, _ := r.Context().Value(principalContextKey{}).(principal)
@@ -46,7 +47,9 @@ const maxDeviceNameRunes = 100
 
 // cleanDeviceName strips control and format characters, collapses whitespace,
 // and caps the length of a name supplied by a pairing device.
-func cleanDeviceName(name string) string {
+func cleanDeviceName(name string) string { return cleanLabel(name, maxDeviceNameRunes) }
+
+func cleanLabel(name string, limit int) string {
 	name = strings.Map(func(r rune) rune {
 		// Tab and newline are control characters but also word separators;
 		// keep them as spaces so strings.Fields collapses them below.
@@ -59,8 +62,8 @@ func cleanDeviceName(name string) string {
 		return r
 	}, name)
 	runes := []rune(strings.Join(strings.Fields(name), " "))
-	if len(runes) > maxDeviceNameRunes {
-		runes = runes[:maxDeviceNameRunes]
+	if len(runes) > limit {
+		runes = runes[:limit]
 	}
 	// Truncating can leave the space that separated the cut word.
 	return strings.TrimRight(string(runes), " ")
@@ -137,7 +140,18 @@ func (s *Server) authorized(r *http.Request) (principal, error) {
 	}
 	id, err := s.store.AuthenticateDeviceSession(r.Context(), deviceTokenHash(token), s.sessionIssuer(), s.now().UTC())
 	if errors.Is(err, store.ErrNotFound) {
-		return principal{}, nil
+		// Assistant keys work only as a bearer token, never as a cookie.
+		if viaCookie {
+			return principal{}, nil
+		}
+		assistant, err := s.store.AuthenticateAssistant(r.Context(), deviceTokenHash(token), s.sessionIssuer(), s.now().UTC())
+		if errors.Is(err, store.ErrNotFound) {
+			return principal{}, nil
+		}
+		if err != nil {
+			return principal{}, err
+		}
+		return principal{assistant: &assistant, token: token}, nil
 	}
 	if err != nil {
 		return principal{}, err

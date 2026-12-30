@@ -141,6 +141,7 @@ type Server struct {
 	catalog          discovery.Catalog
 	catalogAt        time.Time
 	mux              *http.ServeMux
+	assistantMux     *http.ServeMux
 	workers          sync.WaitGroup
 	loopWorkers      sync.WaitGroup
 	startMu          sync.Mutex
@@ -503,6 +504,9 @@ func newServer(
 	mux.HandleFunc("GET /v1/devices", server.listDevices)
 	mux.HandleFunc("POST /v1/devices/session", server.exchangeDeviceSession)
 	mux.HandleFunc("DELETE /v1/devices/{id}", server.revokeDevice)
+	mux.HandleFunc("GET /v1/assistants", ownerOnly(server.listAssistants))
+	mux.HandleFunc("POST /v1/assistants", ownerOnly(server.createAssistant))
+	mux.HandleFunc("DELETE /v1/assistants/{id}", ownerOnly(server.revokeAssistant))
 	mux.HandleFunc("POST /v1/providers/{provider}/refresh", server.refresh)
 	mux.HandleFunc("POST /v1/providers/{provider}/banked-resets/redeem", server.redeemBankedReset)
 	mux.HandleFunc("GET /v1/providers/{provider}/banked-resets/redemptions", server.bankedResetRedemptions)
@@ -576,6 +580,7 @@ func newServer(
 	mux.HandleFunc("GET /assets/{asset}", server.dashboardAsset)
 	mux.HandleFunc("GET /assets/mobile/{asset}", server.mobileDashboardAsset)
 	server.mux = mux
+	server.assistantMux = server.newAssistantMux()
 	return server
 }
 
@@ -653,6 +658,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			principal.token, principal.deviceID = token, id
 		}
 		r = r.WithContext(context.WithValue(r.Context(), principalContextKey{}, principal))
+		if principal.assistant != nil {
+			s.assistantMux.ServeHTTP(w, r)
+			return
+		}
 		// Slide the expiry forward while the browser keeps using the dashboard.
 		if principal.viaCookie {
 			s.setDashboardSessionCookie(w, r, principal.token)

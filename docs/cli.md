@@ -98,6 +98,21 @@ spend limit. A key of the
 wrong kind or vendor is refused. See
 [Claude (Anthropic) API credits](scheduling.md#claude-anthropic-api-credits).
 
+## Assistant keys (owner only)
+
+```bash
+redline --config redline.yaml assistants add --name Hermes --profile claude-worktree
+redline --config redline.yaml assistants list
+redline --config redline.yaml assistants revoke ASSISTANT_ID
+```
+
+An assistant key is for another AI. It can read jobs, runs and final messages, and add one-off
+jobs as drafts using only the profiles you name; repeat `--profile` for more. It cannot approve,
+start, change or delete anything, and at most 20 drafts per key are accepted in 24 hours. Profiles
+that run without a sandbox are refused. `add` prints only the key on stdout, once. Rotating the
+owner key ends every assistant key. MCP clients connect to `http://HOST:7436/mcp` with the header
+`Authorization: Bearer KEY`. See the [API permission table](api.md#principals-and-permissions).
+
 ## Device sessions (owner only)
 
 ```bash

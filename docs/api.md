@@ -58,6 +58,13 @@ and old master token at once, including any session the old process issued after
 The CLI never needs to locate the service database. Existing sessions are not revoked merely by
 upgrading.
 
+An **assistant** key (`POST /v1/assistants` with `name` and `profiles`, owner only) is far narrower
+than a device token and works only as a bearer token. It reaches `GET /v1/tasks`, `/v1/tasks/{id}`,
+`/v1/runs`, `/v1/runs/{id}` and `/v1/profiles` with reduced fields, `POST /v1/tasks` with only
+`name`, `prompt` and `execution_profile_id` (always saved as a draft), and `/mcp`. Every other
+route answers `403`, including ones added later. `GET /v1/assistants` lists keys without the
+credential, and `DELETE /v1/assistants/{id}` revokes one.
+
 `GET /v1/devices` returns an array of `id`, `name`, `kind` (`browser` or `mobile`), `created_at`,
 `last_used_at`, and optional `revoked_at`; neither raw tokens nor hashes are returned.
 `DELETE /v1/devices/{id}` revokes a session (`204`, or `404` for an unknown ID). Revoked credentials
@@ -165,6 +172,9 @@ GET  /v1/dashboard/events
 GET  /v1/cursor-usage
 POST /v1/pairing
 POST /v1/pairing/redeem
+GET  /v1/assistants
+POST /v1/assistants
+DELETE /v1/assistants/{id}
 GET  /v1/devices
 POST /v1/devices/session
 DELETE /v1/devices/{id}

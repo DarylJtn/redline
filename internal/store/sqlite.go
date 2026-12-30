@@ -864,6 +864,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS manual_firesales_active ON manual_firesales(pr
 			return err
 		}
 	}
+	if _, err := tx.ExecContext(ctx, assistantSchema); err != nil {
+		return fmt.Errorf("create assistant keys: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit migration: %w", err)
 	}
