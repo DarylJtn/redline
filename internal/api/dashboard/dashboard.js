@@ -2044,7 +2044,13 @@ function connectLive() {
   const stream = new EventSource('/v1/dashboard/events'), pill = $('#live-pill');
   stream.onopen = () => { pill.className = 'live-pill'; pill.innerHTML = '<i></i><span>live</span>'; };
   stream.addEventListener('dashboard', event => { try { render(JSON.parse(event.data)); } catch (_) {} });
-  stream.onerror = () => { pill.className = 'live-pill offline'; pill.innerHTML = '<i></i><span>reconnecting</span>'; };
+  stream.onerror = async () => {
+    pill.className = 'live-pill offline'; pill.innerHTML = '<i></i><span>reconnecting</span>';
+    // A refused stream stays closed. If this browser was signed out, reloading shows the sign-in page.
+    if (stream.readyState !== EventSource.CLOSED) return;
+    const response = await fetch('/v1/health').catch(() => null);
+    if (response?.status === 401) location.reload();
+  };
 }
 
 $('#refresh').addEventListener('click',refresh);

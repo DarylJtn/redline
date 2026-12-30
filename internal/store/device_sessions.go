@@ -56,7 +56,17 @@ func (d *DB) AuthenticateDeviceSession(ctx context.Context, tokenHash, issuer st
 }
 
 func (d *DB) DeviceSessions(ctx context.Context) ([]DeviceSession, error) {
-	rows, err := d.db.QueryContext(ctx, `SELECT id,name,kind,created_at,last_used_at,revoked_at FROM device_sessions ORDER BY created_at,id`)
+	return d.deviceSessions(ctx, `ORDER BY created_at,id`)
+}
+
+// ActiveDeviceSessions lists only sessions that still authenticate under the
+// current master token, most recently used first.
+func (d *DB) ActiveDeviceSessions(ctx context.Context, issuer string) ([]DeviceSession, error) {
+	return d.deviceSessions(ctx, `WHERE issuer=? AND revoked_at IS NULL ORDER BY last_used_at DESC,id`, issuer)
+}
+
+func (d *DB) deviceSessions(ctx context.Context, clause string, args ...any) ([]DeviceSession, error) {
+	rows, err := d.db.QueryContext(ctx, `SELECT id,name,kind,created_at,last_used_at,revoked_at FROM device_sessions `+clause, args...)
 	if err != nil {
 		return nil, err
 	}

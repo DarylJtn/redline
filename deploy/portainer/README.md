@@ -31,6 +31,15 @@ to follow `latest` again.
 `http://<REDLINE_LAN_IP>:7436/`. Use this only on a trusted LAN, because HTTP sends the
 session cookie without encryption.
 
-To connect a browser, have an owner call `POST /v1/pairing` from inside the container, then
+To sign in from a browser, set a password once, then open the dashboard and enter it:
+
+```bash
+docker exec -it redline redline --config /data/redline.yaml password set
+```
+
+Use a password you use nowhere else, because HTTP sends it without encryption. Run the same command
+to replace a forgotten one.
+
+To connect a browser without a password, have an owner call `POST /v1/pairing` from inside the container, then
 open `http://<REDLINE_LAN_IP>:7436/pair#pairing_token=<one-time-token>`. Treat the pairing
 token as a credential. It expires after ten minutes.

@@ -85,11 +85,15 @@ func sessionIssuer(token string) string {
 }
 
 func (s *Server) newDeviceSession(r *http.Request, name, kind string) (string, string, error) {
+	return s.newPrefixedDeviceSession(r, "", name, kind)
+}
+
+func (s *Server) newPrefixedDeviceSession(r *http.Request, prefix, name, kind string) (string, string, error) {
 	bytes := make([]byte, 32)
 	if _, err := rand.Read(bytes); err != nil {
 		return "", "", fmt.Errorf("generate device token: %w", err)
 	}
-	token := base64.RawURLEncoding.EncodeToString(bytes)
+	token := prefix + base64.RawURLEncoding.EncodeToString(bytes)
 	at := s.now().UTC()
 	session := store.DeviceSession{ID: uuid.NewString(), Name: name, Kind: kind, CreatedAt: at, LastUsedAt: at}
 	if err := s.store.CreateDeviceSession(r.Context(), session, deviceTokenHash(token), s.sessionIssuer()); err != nil {

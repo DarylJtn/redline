@@ -113,6 +113,18 @@ that run without a sandbox are refused. `add` prints only the key on stdout, onc
 owner key ends every assistant key. MCP clients connect to `http://HOST:7436/mcp` with the header
 `Authorization: Bearer KEY`. See the [API permission table](api.md#principals-and-permissions).
 
+## Dashboard password (owner only)
+
+```bash
+redline --config redline.yaml password set
+redline --config redline.yaml password clear --yes
+```
+
+`set` asks for the password twice without showing it, or reads one line when input is piped. It must
+have at least 10 characters. Run it again to replace a forgotten password. Both commands sign out
+every browser, including paired ones; phones using the native app stay signed in. In Docker, use
+`docker exec -it redline redline --config /data/redline.yaml password set`.
+
 ## Device sessions (owner only)
 
 ```bash

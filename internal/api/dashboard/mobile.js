@@ -1691,7 +1691,7 @@ function handleExpiredSession() {
   if (navigator.serviceWorker && navigator.serviceWorker.controller) {
     navigator.serviceWorker.controller.postMessage({type: 'redline-clear-cache'});
   }
-  showError('Session expired. Run `redline pair --qr` on your Mac and scan the code to pair this device again.');
+  showError('Session expired. Reload to sign in with your password, or run `redline pair --qr` on your Mac and scan the code to pair this device again.');
 }
 
 // ── Dashboard refresh ─────────────────────────────────────────────────────────
