@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+- Add password sign-in for the dashboard. `redline password set` stores a hash of the password;
+  after that any browser that can reach the dashboard can sign in, stay signed in or not, and sign
+  out. Repeated wrong passwords must wait. A new Devices page lists what is signed in and can sign
+  each device out. Changing the password signs out every browser.
 - Add limited assistant keys (`redline assistants add`). An assistant can read the backlog and job
   results and add drafts for you to approve, and nothing else. It connects with the key directly to
   Redline's MCP server, now also available over HTTP at `/mcp`.

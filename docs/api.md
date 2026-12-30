@@ -42,7 +42,8 @@ active device sessions survive restarts, and `last_used_at` updates at most once
 | Redeem banked resets (including dry runs) | Allowed | Only with `api.paired_devices.allow_reset_redemption: true` (default false) |
 | Point a runtime connection at a new URL or credential (create, or change `transport`/`url`/`credential_*`/`desktop_config_path`) | Allowed | Forbidden (Hermes Desktop import excepted) |
 | Create pairing tokens (`POST /v1/pairing`) | Allowed | Forbidden |
-| List/revoke devices | Allowed | Forbidden |
+| List/revoke devices | Allowed | Forbidden (see [password sign-in](#password-sign-in)) |
+| Set/remove the dashboard password (`PUT`/`DELETE /v1/dashboard-password`) | Allowed | Forbidden |
 | List push registrations | Allowed | Forbidden |
 | Register/remove own push token | Forbidden | Allowed (device session required) |
 | Test notifications (`POST /v1/notifications/test`) | Allowed | Forbidden |
@@ -75,6 +76,19 @@ body `{"name":"Pixel 9","kind":"mobile"}`, response `201`
 `{"token":"...","device":{"id","name","kind"}}` with `Cache-Control: no-store`. Phones paired
 before device sessions hold the owner token; they call this once to move to a scoped, revocable
 credential without re-pairing. A device session calling it gets `403`.
+
+## Password sign-in
+
+`PUT /v1/dashboard-password` with `{"password":"..."}` sets the dashboard password (`204`), and
+`DELETE` removes it. Both are owner only and sign out every browser session. Only a salted Argon2id
+hash is stored, in the database.
+
+`/login` is the sign-in page. It issues a normal device session, so a signed-in browser has the
+paired-device permissions above, not the owner's. The one difference is the `/devices` page: a
+browser signed in with the password can sign out any device there, while a paired device can only
+sign itself out. After five wrong passwords an address must wait one minute, doubling up to fifteen;
+an hour without a wrong password clears the count, and so does signing in. Requests from an
+untrusted host or another site are refused before the password is checked.
 
 ## Push registrations
 

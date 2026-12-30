@@ -146,6 +146,8 @@ type Server struct {
 	loopWorkers      sync.WaitGroup
 	startMu          sync.Mutex
 	started          bool
+	passwordMu       sync.Mutex // serializes password checks and changes
+	loginAttempts    loginLimiter
 	pairingMu        sync.Mutex
 	pairing          map[string]time.Time
 	// redeemed remembers a spent token for a short while after the fact, so
@@ -504,6 +506,10 @@ func newServer(
 	mux.HandleFunc("GET /v1/devices", server.listDevices)
 	mux.HandleFunc("POST /v1/devices/session", server.exchangeDeviceSession)
 	mux.HandleFunc("DELETE /v1/devices/{id}", server.revokeDevice)
+	mux.HandleFunc("PUT /v1/dashboard-password", ownerOnly(server.setDashboardPassword))
+	mux.HandleFunc("DELETE /v1/dashboard-password", ownerOnly(server.clearDashboardPassword))
+	mux.HandleFunc("GET /devices", server.devicesPage)
+	mux.HandleFunc("POST /devices/{id}/signout", server.signOutDevice)
 	mux.HandleFunc("GET /v1/assistants", ownerOnly(server.listAssistants))
 	mux.HandleFunc("POST /v1/assistants", ownerOnly(server.createAssistant))
 	mux.HandleFunc("DELETE /v1/assistants/{id}", ownerOnly(server.revokeAssistant))
@@ -639,10 +645,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, err)
 			return
 		}
+		if r.URL.Path == "/login" {
+			s.login(w, r, principal)
+			return
+		}
 		if !principal.valid() {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="Redline"`)
 			if r.Method == http.MethodGet && isDashboardPath(r.URL.Path) && strings.Contains(r.Header.Get("Accept"), "text/html") {
-				s.serveDashboardSignIn(w, r)
+				s.serveDashboardSignIn(w, r, http.StatusUnauthorized, r.URL.Path, "")
 				return
 			}
 			writeJSON(w, http.StatusUnauthorized, problem{Error: "Redline API authentication is required"})
@@ -1118,11 +1128,16 @@ func (s *Server) setDashboardSessionCookie(w http.ResponseWriter, r *http.Reques
 	// hand it to another client. Enforce that here rather than relying on the
 	// caller to remember, so the invariant travels with the Set-Cookie itself.
 	w.Header().Set("Cache-Control", "no-store")
-	http.SetCookie(w, &http.Cookie{
+	cookie := &http.Cookie{
 		Name: apiSessionCookie, Value: token, Path: "/",
 		HttpOnly: true, Secure: !loopbackHost(r.Host) && !s.allowsLANHTTP(r), SameSite: http.SameSiteStrictMode,
-		Expires: s.now().UTC().Add(dashboardSessionTTL), MaxAge: int(dashboardSessionTTL / time.Second),
-	})
+	}
+	// Without an expiry the browser drops the cookie when it closes.
+	if !strings.HasPrefix(token, briefLoginPrefix) {
+		cookie.Expires = s.now().UTC().Add(dashboardSessionTTL)
+		cookie.MaxAge = int(dashboardSessionTTL / time.Second)
+	}
+	http.SetCookie(w, cookie)
 }
 
 func (s *Server) bootstrapDashboardSession(w http.ResponseWriter, r *http.Request) bool {
