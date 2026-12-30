@@ -248,3 +248,23 @@ button:focus-visible,select:focus-visible,summary:focus-visible{outline:2px soli
 .settings-dialog h2 { margin: 0; font-size: 20px; }
 .settings-dialog p { font-size: 15px; margin: 20px 0 14px; }
 .settings-close { float: right; background: transparent; border: none; color: inherit; font-size: 24px; padding: 8px 12px; margin: -10px; cursor: pointer; }
+
+/* Inbound and Outbound queues */
+.queues{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;align-items:start;margin-bottom:14px}
+@media(max-width:1000px){.queues{grid-template-columns:minmax(0,1fr)}}
+.queue-group{margin:18px 0 6px;font-size:12px;font-weight:600;color:var(--muted)}
+.queue-group.attention{color:var(--accent)}
+.queue-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 12px;align-items:start;width:100%;padding:13px 0;border:0;border-top:1px solid var(--line);background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.queue-row:hover .queue-name{text-decoration:underline}
+.queue-row:focus-visible,.queue-name:focus-visible,.queue-fold summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.queue-name{display:block;padding:0;border:0;background:none;color:inherit;font:inherit;font-weight:600;text-align:left;overflow-wrap:anywhere;cursor:pointer}
+.queue-meta{display:block;margin-top:3px;font-size:12px;color:var(--muted)}
+.queue-meta.warn{color:var(--amber)}
+.queue-text{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;margin-top:5px;font-size:13px;line-height:1.5;color:#c3c8cc;overflow-wrap:anywhere}
+.queue-side{display:grid;gap:6px;justify-items:end}
+.queue-row time{font-size:12px;color:var(--muted);white-space:nowrap}
+.queue-dot{width:8px;height:8px;margin-top:7px;border-radius:50%;background:var(--line)}
+.queue-dot.unread{background:var(--green)}
+.queue-fold summary{padding:13px 0;cursor:pointer;color:var(--muted);font-size:13px}
+.queues .queue-fold{margin-top:14px;border-top:1px solid var(--line)}
+.panel.queue-fold{padding-top:6px;padding-bottom:6px}

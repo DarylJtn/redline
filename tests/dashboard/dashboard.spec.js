@@ -546,7 +546,6 @@ test('one-off jobs in the queue never show an interval', async ({ page }) => {
   Object.assign(dashboard.tasks[0], { type: 'one_off', min_interval: 7 * 86400e9, firesale_min_interval: 600e9 });
   await loadDashboard(page, { dashboard });
   const row = page.locator('[data-task-row="audit-auth"]');
-  await expect(row).toContainText('One-off');
   await expect(row).not.toContainText('minimum');
   await expect(row).not.toContainText('in firesale');
 });
@@ -1471,7 +1470,7 @@ test('keeps an unrelated profile error when a Hermes import discovery failure is
 
 test('loads both run log streams and controls an existing task', async ({ page }) => {
   const state = await loadDashboard(page);
-  await page.getByRole('button', { name: 'View details →' }).click();
+  await page.locator('[data-run="run-1"]').click();
   await expect(page.locator('#log-content')).toContainText('RESULT');
   await expect(page.locator('#log-content')).toContainText('ok');
   await expect(page.locator('#log-content')).toContainText('9,346 input · 7,040 cached · 28 output');
@@ -1489,7 +1488,7 @@ test('loads both run log streams and controls an existing task', async ({ page }
   await page.getByRole('button', { name: 'Close' }).click();
 
   await expect(page.getByRole('button', { name: 'Manage Audit authentication' })).toBeVisible();
-  await page.getByRole('row').filter({ hasText: 'Audit authentication' }).click();
+  await page.locator('[data-task-row="audit-auth"]').click();
   await expect(page.getByRole('dialog', { name: 'Manage scheduled job' })).toBeVisible();
 	await page.locator('#task-priority').fill('75');
 	await page.getByRole('button', { name: 'Save changes' }).click();
@@ -1514,7 +1513,7 @@ test('keeps the selected log stream when an older stream request resolves later'
     await stdoutHeld;
     await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'stale stdout failure' }) });
   });
-  await page.getByRole('button', { name: 'View details →' }).click();
+  await page.locator('[data-run="run-1"]').click();
   await expect.poll(() => stdoutStarted).toBe(true);
   await page.getByRole('button', { name: 'stderr' }).click();
   await expect(page.locator('#log-content')).toContainText('warning from stderr');
@@ -1701,12 +1700,12 @@ test('summarizes queue states, previews long run history, and keeps log context'
     provider_account_id: 'codex-main', state: 'completed', started_at: dashboard.generated_at,
   }));
   await loadDashboard(page, { dashboard, waitForReady: false });
-  await expect(page.locator('#task-count')).toHaveText('2 jobs · 1 failed');
-  await expect(page.locator('#runs-list .activity')).toHaveCount(8);
-  await page.getByRole('button', { name: 'Show all 12 runs' }).click();
-  await expect(page.locator('#runs-list .activity')).toHaveCount(12);
+  await expect(page.locator('#task-count')).toHaveText('2 to do · 1 failed');
+  await expect(page.locator('#runs-list .queue-row')).toHaveCount(8);
+  await page.getByRole('button', { name: 'Show all 12 jobs' }).click();
+  await expect(page.locator('#runs-list .queue-row')).toHaveCount(12);
   await page.getByRole('button', { name: 'Show latest 8' }).click();
-  await expect(page.locator('#runs-list .activity')).toHaveCount(8);
+  await expect(page.locator('#runs-list .queue-row')).toHaveCount(8);
   await page.locator('[data-run="run-1"]').click();
   await expect(page.locator('#log-title')).toHaveText('Audit authentication');
   await expect(page.locator('#log-context')).toContainText('run-1 · Completed · codex-main');
@@ -1714,10 +1713,10 @@ test('summarizes queue states, previews long run history, and keeps log context'
 
 test('shows durable activity results, artifacts, and marks opened work read', async ({ page }) => {
   const state = await loadDashboard(page);
-  await expect(page.getByRole('heading', { name: 'Activity' })).toBeVisible();
-  await expect(page.locator('#run-count')).toHaveText('1 new · 1 total');
+  await expect(page.getByRole('heading', { name: 'Outbound' })).toBeVisible();
+  await expect(page.locator('#run-count')).toHaveText('1 new · 1 finished');
   await expect(page.locator('#runs-list')).toContainText('Opened a focused authentication fix.');
-  await expect(page.locator('#runs-list')).toContainText('openai-codex · gpt-5.6-sol');
+  await expect(page.locator('#runs-list')).toContainText('ChatGPT · gpt-5.6-sol');
   await page.locator('[data-run="run-1"]').click();
   await expect(page.locator('#run-result')).toContainText('Opened a focused authentication fix.');
   await expect(page.locator('#run-result').getByRole('link', { name: /PR #42/ })).toHaveAttribute('href', 'https://github.com/acme/redline/pull/42');
@@ -1727,7 +1726,9 @@ test('shows durable activity results, artifacts, and marks opened work read', as
 test('shows dashboard API errors and preserves the responsive queue layout', async ({ page }) => {
   await page.setViewportSize({ width: 680, height: 800 });
   const state = await loadDashboard(page);
-  await expect(page.getByRole('columnheader', { name: 'Route' })).toBeHidden();
+  const inbound = await page.locator('#tasks-body').boundingBox(), outbound = await page.locator('#runs-list').boundingBox();
+  expect(outbound.y).toBeGreaterThan(inbound.y + inbound.height);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(680);
   state.dashboardError = true;
   await page.getByRole('button', { name: 'Refresh dashboard' }).click();
   await expect(page.locator('#error-banner')).toContainText('dashboard unavailable');

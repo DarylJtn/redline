@@ -977,7 +977,7 @@ func runResource(
 	if len(args) == 0 {
 		commands := "add|list"
 		if resource == "tasks" {
-			commands = "add|list|enable|disable|retry|dispatch|delete"
+			commands = "add|list|enable|disable|retry|dispatch|delete|cancel|restore"
 		}
 		fmt.Fprintf(stderr, "usage: redline %s <%s>\n", strings.TrimSuffix(resource, "s"), commands)
 		return 1
@@ -1044,7 +1044,7 @@ func runResource(
 		}
 		fmt.Fprintf(stdout, "deleted task %s\n", args[1])
 		return 0
-	case "enable", "disable", "retry", "dispatch":
+	case "enable", "disable", "retry", "cancel", "restore", "dispatch":
 		if resource != "tasks" || len(args) < 2 {
 			fmt.Fprintf(stderr, "usage: redline task %s <id> [--json]\n", args[0])
 			return 1
@@ -1096,8 +1096,13 @@ func runResource(
 // "retryd" for retry. The remaining control, dispatch, takes the JSON branch
 // above and never reaches here.
 func taskControlPastTense(action string) string {
-	if action == "retry" {
+	switch action {
+	case "retry":
 		return "retried"
+	case "cancel":
+		return "cancelled"
+	case "restore":
+		return "restored"
 	}
 	return action + "d"
 }

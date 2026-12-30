@@ -20,10 +20,10 @@ test('topbar navigation reaches Efficiency and returns to the control room', asy
   await expect(page).toHaveURL(/\/efficiency$/);
   await expect(nav.getByRole('link', { name: 'Efficiency' })).toHaveAttribute('aria-current', 'page');
   await expect(page.getByRole('heading', { name: 'How much of the last window did you use?' })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Scheduled jobs' })).toBeHidden();
+  await expect(page.getByRole('heading', { name: 'Inbound' })).toBeHidden();
   expect(state.efficiencyRequests[0]).toEqual({ range: 'last' });
   await page.getByRole('navigation', { name: 'Dashboard pages' }).getByRole('link', { name: 'Control room' }).click();
-  await expect(page.getByRole('heading', { name: 'Scheduled jobs' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Inbound' })).toBeVisible();
 });
 
 test('range control requests the range, retitles the page and keeps it in the URL', async ({ page }) => {

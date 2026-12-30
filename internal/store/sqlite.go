@@ -858,6 +858,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS manual_firesales_active ON manual_firesales(pr
 	for _, column := range []struct{ table, name, definition string }{
 		{"tasks", "asap", "INTEGER NOT NULL DEFAULT 0"},
 		{"tasks", "allowed_profiles_json", "TEXT NOT NULL DEFAULT '[]'"},
+		{"tasks", "cancelled_at", "TEXT"},
 		{"runs", "execution_profile_id", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err := addColumnIfMissing(ctx, tx, column.table, column.name, column.definition); err != nil {

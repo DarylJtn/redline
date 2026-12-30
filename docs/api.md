@@ -216,7 +216,7 @@ GET|PATCH|DELETE /v1/agent-contexts/{id}
 GET|POST /v1/tasks
 GET  /v1/task-templates
 GET|PATCH|DELETE /v1/tasks/{id}
-POST /v1/tasks/{id}/enable|disable|retry
+POST /v1/tasks/{id}/enable|disable|retry|cancel|restore
 POST /v1/tasks/{id}/dispatch
 POST /v1/scheduler/evaluate
 POST /v1/scheduler/execute

@@ -24,7 +24,6 @@ const saved = (state, method) => state.requests.find(item => item.method === met
 test('the AI choice is absent when no profiles are shared', async ({ page }) => {
   const state = await loadDashboard(page);
   await expect(page.locator('#tasks-body')).not.toContainText('Either AI');
-  await expect(page.locator('#runs-list')).not.toContainText('ChatGPT');
   await page.locator('[data-task="audit-auth"]').click();
   await expect(page.locator('#task-ai-field')).toBeHidden();
   await page.getByRole('button', { name: 'Save changes' }).click();
@@ -32,11 +31,11 @@ test('the AI choice is absent when no profiles are shared', async ({ page }) => 
   expect(saved(state, 'PATCH')).not.toHaveProperty('shared');
 });
 
-test('a shared job is one row naming both accounts, and runs name the AI', async ({ page }) => {
+test('a shared job is one row for either AI, and finished jobs name the AI', async ({ page }) => {
   await openShared(page, ['claude-worktree', 'codex-full']);
-  await expect(page.locator('#tasks-body tr')).toHaveCount(1);
-  await expect(page.locator('#tasks-body .tag')).toHaveText(['Either AI', 'claude-main', 'codex-main']);
-  await expect(page.locator('#runs-list .activity-meta')).toContainText('ChatGPT · openai-codex');
+  await expect(page.locator('#tasks-body .queue-row')).toHaveCount(1);
+  await expect(page.locator('#tasks-body .queue-meta')).toContainText('Either AI');
+  await expect(page.locator('#runs-list .queue-meta')).toContainText('ChatGPT · gpt-5.6-sol');
 });
 
 test('a failed shared job gives sign-in advice for the AI that ran it', async ({ page }) => {

@@ -1139,40 +1139,44 @@ async function loadCapacityEvidence(card) {
     target.innerHTML = `<span class="capacity-loading error">Capacity evidence unavailable: ${escapeHTML(error.message)}</span>`;
   } finally { target.dataset.loading = 'false'; }
 }
-function taskAccounts(task) {
-  const tags = task.shared_account_ids?.length > 1
-    ? ['Either AI', ...task.shared_account_ids] : [task.provider_account_id, task.model || task.harness_type];
-  return tags.map(tag => `<span class="tag">${escapeHTML(tag)}</span>`).join('');
+// Inbound holds what is still to do: failed, running and waiting jobs, then
+// drafts and switched-off jobs. Outbound holds what is done or was cancelled.
+function inboundRow(task) {
+  const schedulerOff = !latestDashboard?.scheduler?.enabled && task.enabled && task.state === 'queued';
+  // The page receives recent runs, newest first.
+  const last = (latestDashboard?.runs || []).find(run => run.task_id === task.id);
+  const active = last && !['completed','failed'].includes(last.state);
+  const tier = task.dispatch_tier || 'behind', tierLabel = escapeHTML(dispatchTierLabel(tier));
+  // One-off jobs never re-run after success, so an interval has no effect on them.
+  const repeats = task.type === 'recurring'
+    ? `Repeats · ${duration(task.min_interval)}${task.firesale_min_interval > 0 ? ` · ${duration(task.firesale_min_interval).replace(' minimum','')} in firesale` : ''}` : '';
+  const meta = [
+    escapeHTML(task.shared_account_ids?.length > 1 ? 'Either AI' : aiName(task.provider_account_id)),
+    tier === 'behind' ? tierLabel : `<span class="tier tier-${escapeHTML(tier)}">${tierLabel}</span>`,
+    escapeHTML(repeats), task.require_repo_change ? 'repo change required' : '', task.asap ? 'as soon as possible' : '',
+    schedulerOff ? 'Ready · scheduler off' : '',
+  ].filter(Boolean).join(' · ');
+  const failed = last?.state === 'failed' ? `<span class="queue-meta warn">Last try failed ${escapeHTML(relative(last.completed_at || last.started_at))}</span>` : '';
+  const log = active || failed ? `<button class="manage-button" type="button" data-run="${escapeHTML(last.id)}" aria-label="View log for ${escapeHTML(task.name)}">View log</button>` : '';
+  const started = active ? `<time>started ${escapeHTML(relative(last.started_at))}</time>` : '';
+  return `<div class="queue-row" data-task-row="${escapeHTML(task.id)}"><span class="priority">P${task.priority}</span><span><button class="queue-name" type="button" data-task="${escapeHTML(task.id)}" aria-label="Manage ${escapeHTML(task.name)}">${escapeHTML(task.name)}</button><span class="queue-meta">${meta}</span>${failed}</span><span class="queue-side">${started}${log}</span></div>`;
+}
+function wireQueueRows(container) {
+  container.querySelectorAll('[data-run]').forEach(button => button.addEventListener('click',event => { event.stopPropagation(); openLogs(button.dataset.run); }));
+  // The name is a real button for the keyboard; its click reaches the row.
+  container.querySelectorAll('[data-task-row]').forEach(row => row.addEventListener('click',() => openTask(row.dataset.taskRow)));
 }
 function renderTasks(tasks) {
-  const byState = (state) => tasks.filter(task => task.state === state).length;
-  const running = byState('running'), failed = byState('failed'), disabled = byState('disabled');
-  const summary = [`${tasks.length} job${tasks.length === 1 ? '' : 's'}`];
-  if (running) summary.push(`${running} running`);
-  if (failed) summary.push(`${failed} failed`);
-  if (disabled) summary.push(`${disabled} disabled`);
-  $('#task-count').textContent = summary.join(' · ');
-  $('#task-count').classList.toggle('count-attention', failed > 0);
-  $('#tasks-body').innerHTML = tasks.length ? tasks.map(task => {
-    const schedulerOff = !latestDashboard?.scheduler?.enabled && task.enabled && task.state === 'queued';
-    const firesaleInterval = task.type === 'recurring' && task.firesale_min_interval > 0
-      ? ` · ${duration(task.firesale_min_interval).replace(' minimum','')} in firesale` : '';
-    // One-off jobs never re-run after success, so an interval has no effect on them.
-    const interval = task.type === 'recurring' ? duration(task.min_interval) : 'Runs once';
-    const recurrence = (schedulerOff ? 'Waiting for global scheduling' : interval) + firesaleInterval;
-    const status = schedulerOff ? 'Ready · scheduler off' : task.state;
-    return `<tr class="task-row" data-task-row="${escapeHTML(task.id)}" tabindex="0"><td><span class="priority">P${task.priority}</span></td><td><span class="job-name">${escapeHTML(task.name)}</span><span class="subtle">${escapeHTML(task.id)}</span></td><td><span class="tier tier-${escapeHTML(task.dispatch_tier || 'behind')}">${escapeHTML(dispatchTierLabel(task.dispatch_tier || 'behind'))}</span></td><td>${taskAccounts(task)}</td><td><span class="job-name">${escapeHTML(task.type === 'one_off' ? 'One-off' : title(task.type))}</span><span class="subtle">${escapeHTML(recurrence)}${task.require_repo_change ? ' · repo change required' : ''}${task.asap ? ' · as soon as possible' : ''}</span></td><td><span class="status ${schedulerOff ? 'wait' : escapeHTML(task.state)}">${escapeHTML(status)}</span></td><td><button class="manage-button" type="button" data-task="${escapeHTML(task.id)}" aria-label="Manage ${escapeHTML(task.name)}">Manage</button></td></tr>`;
-  }).join('') : '<tr><td colspan="7" class="empty">No jobs are queued yet. Create one to start using spare capacity.</td></tr>';
-  document.querySelectorAll('.manage-button').forEach(button => button.addEventListener('click',event => { event.stopPropagation(); openTask(button.dataset.task); }));
-  document.querySelectorAll('[data-task-row]').forEach(row => {
-    row.addEventListener('click',() => openTask(row.dataset.taskRow));
-    row.addEventListener('keydown',event => {
-      if (event.key === 'Enter' || event.key === ' ') {
-        event.preventDefault();
-        openTask(row.dataset.taskRow);
-      }
-    });
-  });
+  const pick = state => tasks.filter(task => task.state === state && !task.cancelled_at);
+  const failed = pick('failed'), running = pick('running'), waiting = pick('queued'), off = pick('disabled');
+  const group = (label, list, extra='') => list.length ? `<h2 class="queue-group ${extra}">${label} · ${list.length}</h2>${list.map(inboundRow).join('')}` : '';
+  $('#task-count').textContent = `${failed.length + running.length + waiting.length} to do${failed.length ? ` · ${failed.length} failed` : ''}`;
+  $('#task-count').classList.toggle('count-attention', failed.length > 0);
+  const body = $('#tasks-body'), wasOpen = $('#inbound-off')?.open;
+  const empty = tasks.length ? 'Nothing waiting. No AI will be woken up.' : 'No jobs are queued yet. Create one to start using spare capacity.';
+  body.innerHTML = (group('Needs a look', failed, 'attention') + group('Running now', running) + group('Waiting', waiting) || `<p class="empty">${empty}</p>`)
+    + (off.length ? `<details id="inbound-off" class="queue-fold" ${wasOpen ? 'open' : ''}><summary>Drafts and switched off · ${off.length}</summary>${off.map(inboundRow).join('')}</details>` : '');
+  wireQueueRows(body);
 }
 function setToggleActive(button, active) {
   button.classList.toggle('active', active);
@@ -1188,23 +1192,38 @@ function artifactLinks(artifacts = []) {
     `<a href="${escapeHTML(artifact.url)}" target="_blank" rel="noreferrer">${escapeHTML(artifact.label || title(artifact.type || 'link'))} ↗</a>`
   ).join('');
 }
+// Summaries are Markdown written by the AI; the list shows them as plain text.
+const plainText = value => String(value || '').replace(/```[\s\S]*?```/g,' ').replace(/\[([^\]]+)\]\([^)]*\)/g,'$1').replace(/(\*\*|__|`)/g,'').replace(/^\s*(#+|>|[-*])\s+/gm,'').replace(/\s+/g,' ').trim();
+function outboundItems(runs, tasks) {
+  const items = runs.filter(run => run.state === 'completed').map(run => ({run, id:run.id, name:taskNames.get(run.task_id) || run.task_id, at:run.completed_at || run.started_at}));
+  const shown = new Set(items.map(item => item.run.task_id));
+  // The page receives only recent runs, so an older finished job has no result here.
+  tasks.forEach(task => {
+    if (task.cancelled_at) items.push({task, name:task.name, at:task.cancelled_at});
+    else if (task.state === 'completed' && !shown.has(task.id)) items.push({task, name:task.name, at:task.last_completed_at});
+  });
+  return items.sort((a,b) => new Date(b.at || 0) - new Date(a.at || 0));
+}
+function outboundRow({run, task, name, at}) {
+  const unread = run && !run.activity_read_at;
+  const text = run ? plainText(run.summary) || 'No summary written.' : task.cancelled_at ? 'Cancelled.' : 'Older job. Its result is no longer loaded here.';
+  const meta = [aiName((run || task).provider_account_id), run?.actual_model].filter(Boolean).join(' · ');
+  const target = run ? `data-run="${escapeHTML(run.id)}"` : `data-task-row="${escapeHTML(task.id)}"`;
+  const when = at ? `<time title="${escapeHTML(shortTime(at))}">${escapeHTML(relative(at))}</time>` : '';
+  const links = run?.artifacts?.some(artifact => artifact.url) ? `<div class="activity-artifacts">${artifactLinks(run.artifacts)}</div>` : '';
+  return `<div><button type="button" class="queue-row" ${target}><i class="queue-dot ${unread ? 'unread' : ''}"></i><span><span class="queue-name">${escapeHTML(name)}${unread ? '<em class="new-label">New</em>' : ''}</span><span class="queue-text">${escapeHTML(text)}</span><span class="queue-meta">${escapeHTML(meta)}</span></span>${when}</button>${links}</div>`;
+}
 function renderRuns(runs, unreadRuns = 0) {
   latestRuns = runs;
-  $('#run-count').textContent = unreadRuns
-    ? `${unreadRuns} new · ${runs.length} total`
-    : `${runs.length} run${runs.length === 1 ? '' : 's'}`;
+  const items = outboundItems(runs, latestDashboard?.tasks || []), cancelled = items.filter(item => item.task?.cancelled_at).length;
+  $('#run-count').textContent = [unreadRuns && `${unreadRuns} new`, `${items.length - cancelled} finished`, cancelled && `${cancelled} cancelled`].filter(Boolean).join(' · ');
   $('#run-count').classList.toggle('count-attention', unreadRuns > 0);
   $('#mark-runs-read').hidden = unreadRuns === 0;
-  const visible = showAllRuns ? runs : runs.slice(0, ACTIVITY_PREVIEW);
-  $('#runs-list').innerHTML = runs.length
-    ? visible.map(run => {
-      const unread = (run.state === 'completed' || run.state === 'failed') && !run.activity_read_at;
-      const route = [sharingOn() && aiName(run.provider_account_id), run.actual_provider || run.provider_account_id, run.actual_model].filter(Boolean).join(' · ');
-      const summary = run.summary || run.error || `${title(run.state)} run`;
-      return `<div class="activity-shell ${unread ? 'unread' : ''}"><button type="button" class="activity activity-action" data-run="${escapeHTML(run.id)}"><i class="activity-dot ${escapeHTML(run.state)}"></i><span class="activity-body"><strong>${escapeHTML(taskNames.get(run.task_id) || run.task_id)}${unread ? '<em class="new-label">New</em>' : ''}</strong><span class="activity-desc result-summary">${escapeHTML(summary)}</span><span class="activity-meta">${escapeHTML(route)} · ${escapeHTML(title(run.outcome || run.state))}</span></span><span class="activity-side"><time>${escapeHTML(relative(run.completed_at || run.started_at))}</time><span class="activity-open">View details →</span></span></button>${run.artifacts?.some(artifact => artifact.url) ? `<div class="activity-artifacts">${artifactLinks(run.artifacts)}</div>` : ''}</div>`;
-    }).join('') + showMoreButton(runs.length, 'runs', showAllRuns, 'runs')
-    : '<p class="empty">No runs yet. Completed and failed runs will appear here.</p>';
-  document.querySelectorAll('[data-run]').forEach(button => button.addEventListener('click', () => openLogs(button.dataset.run)));
+  const list = $('#runs-list'), visible = showAllRuns ? items : items.slice(0, ACTIVITY_PREVIEW);
+  list.innerHTML = items.length
+    ? visible.map(outboundRow).join('') + showMoreButton(items.length, 'runs', showAllRuns, 'jobs')
+    : '<p class="empty">Finished jobs will appear here.</p>';
+  wireQueueRows(list);
   wireShowMore('runs', () => { showAllRuns = !showAllRuns; renderRuns(latestRuns, unreadRuns); });
 }
 function wireShowMore(kind, toggle) {
@@ -1734,7 +1753,10 @@ async function openTask(id='') {
     $('#task-schedule').checked = !task && firstJob();
     syncNewTaskActivation();
     $('#delete-task').hidden = !task || task.state === 'running';
-    $('#toggle-task').hidden = !task || task.state === 'running';
+    $('#toggle-task').hidden = !task || task.state === 'running' || !!task.cancelled_at;
+    $('#drop-task').hidden = !task || (!task.cancelled_at && !['queued','failed','disabled'].includes(task.state));
+    $('#drop-task').textContent = task?.cancelled_at ? 'Restore job' : 'Cancel job';
+    $('#drop-task').dataset.action = task?.cancelled_at ? 'restore' : 'cancel';
     $('#toggle-task').textContent = task?.enabled ? 'Disable' : 'Enable';
     $('#toggle-task').dataset.action = task?.enabled ? 'disable' : 'enable';
     $('#task-dialog').showModal();
@@ -2017,8 +2039,8 @@ async function deleteProfile() {
   }
   catch (error) { showProfileError(error.message); }
 }
-async function toggleTask() {
-  const id = $('#task-id').value, action = $('#toggle-task').dataset.action;
+async function controlTask(event) {
+  const id = $('#task-id').value, action = event.currentTarget.dataset.action;
   try { await apiRequest(`/v1/tasks/${encodeURIComponent(id)}/${action}`,{method:'POST',body:'{}'}); $('#task-dialog').close(); await refresh(); }
   catch (error) { showTaskError(error.message); }
 }
@@ -2121,7 +2143,8 @@ $('#task-schedule').addEventListener('change',syncNewTaskActivation);
 $('#task-enabled').addEventListener('change',syncNewTaskActivation);
 $('#close-task').addEventListener('click',() => $('#task-dialog').close());
 $('#cancel-task').addEventListener('click',() => $('#task-dialog').close());
-$('#toggle-task').addEventListener('click',toggleTask);
+$('#toggle-task').addEventListener('click',controlTask);
+$('#drop-task').addEventListener('click',controlTask);
 $('#delete-task').addEventListener('click',deleteTask);
 $('#profile-form').addEventListener('submit',saveProfile);
 $('#new-profile').addEventListener('click',resetProfileForm);
