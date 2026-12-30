@@ -222,11 +222,16 @@ GET  /v1/runs/{id}
 GET  /v1/runs/{id}/events?limit={n}
 GET  /v1/runs/{id}/logs?stream={stream}&tail_bytes={n}
 POST /v1/runs/{id}/read
+POST /v1/runs/{id}/cancel
 POST /v1/runs/read-all
 GET  /v1/notifications
 GET|POST /v1/firesales
 DELETE /v1/firesales/{account}
 ```
+
+`/v1/runs/{id}/cancel` stops an active Hermes run and returns `202` at once; the run ends as failed
+when Hermes confirms the stop, or as completed if the work had already finished. Any other run
+returns `409`.
 
 `/v1/runs/completions?baseline=true` returns `{"cursor": n, "runs": []}` to start watching
 only future completions. Then request `?after=n&limit=100`, process the returned `runs` in

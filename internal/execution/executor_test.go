@@ -188,6 +188,86 @@ func TestHarnessFailureFailsTaskButStillFinalizes(t *testing.T) {
 	}
 }
 
+// A run can be cancelled as soon as it is reported, before its harness starts.
+func TestCancellationBeforeTheHarnessStartsStartsNoWork(t *testing.T) {
+	db, run, task, profile := admittedRun(t, domain.OneOff)
+	stop := errors.New("run cancelled")
+	started := &fakeHarness{result: harness.Result{ExitCode: 0}}
+	released := false
+	var cancel context.CancelCauseFunc
+	executor := execution.Executor{
+		Store: db, Harness: started, OutputDirectory: t.TempDir(), Now: steppedClock(run.StartedAt),
+		HarnessContext: func(ctx context.Context, _ domain.Run, _ domain.ExecutionProfile) (context.Context, func()) {
+			ctx, cancel = context.WithCancelCause(ctx)
+			return ctx, func() { released = true }
+		},
+	}
+	executor.Workspaces = cancellingWorkspaces{&fakeWorkspaces{workspace: domain.Workspace{Directory: t.TempDir()}}, func() { cancel(stop) }}
+	if err := executor.Execute(context.Background(), run, task, profile); err != nil {
+		t.Fatal(err)
+	}
+	stored, _ := db.GetRun(context.Background(), run.ID)
+	if stored.State != domain.RunFailed || stored.Error != "run cancelled; no work was started" || !released {
+		t.Fatalf("run = %#v, released = %v", stored, released)
+	}
+}
+
+func TestOnlyAHermesRetryLearnsAboutItsPreviousRun(t *testing.T) {
+	for harnessType, want := range map[string]string{"hermes": "run", "codex-cli": ""} {
+		t.Run(harnessType, func(t *testing.T) {
+			db, first, task, profile := admittedRun(t, domain.OneOff)
+			at := first.StartedAt.Add(time.Hour)
+			if err := db.UpdateRunExternal(t.Context(), first.ID, domain.ExternalRun{RuntimeConnectionID: "h", RunID: "k", SessionID: "s"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.CompleteRun(t.Context(), first.ID, domain.RunCompletion{State: domain.RunFailed, Error: "lost"}, at); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.SetTaskControl(t.Context(), task.ID, "retry", at); err != nil {
+				t.Fatal(err)
+			}
+			retry, err := db.AdmitTask(t.Context(), "retry", task.ID, "codex-main", "abc", at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			profile.HarnessType = harnessType
+			var got string
+			executor := execution.Executor{
+				Store: db, OutputDirectory: t.TempDir(), Now: steppedClock(retry.StartedAt),
+				Workspaces: &fakeWorkspaces{workspace: domain.Workspace{Directory: t.TempDir()}},
+				Harness: harnessFunc(func(request harness.Request) {
+					if request.PreviousRun != nil {
+						got = request.PreviousRun.ID
+					}
+				}),
+			}
+			if err := executor.Execute(t.Context(), retry, task, profile); err != nil {
+				t.Fatal(err)
+			}
+			if got != want {
+				t.Fatalf("previous run = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+type harnessFunc func(harness.Request)
+
+func (f harnessFunc) Run(_ context.Context, request harness.Request) (harness.Result, error) {
+	f(request)
+	return harness.Result{}, nil
+}
+
+type cancellingWorkspaces struct {
+	*fakeWorkspaces
+	cancel func()
+}
+
+func (c cancellingWorkspaces) Prepare(ctx context.Context, runID, name string, profile domain.ExecutionProfile) (domain.Workspace, error) {
+	c.cancel()
+	return c.fakeWorkspaces.Prepare(ctx, runID, name, profile)
+}
+
 func TestHarnessFailurePersistsActionableDiagnosisAndIncludesItInNotification(t *testing.T) {
 	db, run, task, profile := admittedRun(t, domain.OneOff)
 	notifier := &fakeNotifier{}

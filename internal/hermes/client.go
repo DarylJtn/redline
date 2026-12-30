@@ -2,6 +2,7 @@ package hermes
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -178,6 +180,9 @@ type RunRequest struct {
 	Model             string
 	Provider          string
 	OnExternalStarted func(domain.ExternalRun) error
+	// Previous is an earlier run of the same task whose outcome is
+	// unconfirmed. It is looked up before anything new is started.
+	Previous domain.ExternalRun
 }
 
 type RunResult struct {
@@ -192,6 +197,10 @@ type JobRunRequest struct {
 	Connection        domain.RuntimeConnection
 	JobID             string
 	OnExternalStarted func(domain.ExternalRun) error
+	// Previous is an earlier, unconfirmed run of the same task, started at
+	// PreviousStartedAt.
+	Previous          domain.ExternalRun
+	PreviousStartedAt time.Time
 }
 
 type JobRun struct {
@@ -209,7 +218,41 @@ type JobRun struct {
 	MessageCount     int      `json:"message_count,omitempty"`
 	ToolCallCount    int      `json:"tool_call_count,omitempty"`
 	Profile          string   `json:"profile,omitempty"`
+
+	// Hermes 1.1.2 settles a run's verdict here, separately from EndedAt and
+	// EndReason: EndReason is "cron_complete" for failed and cancelled runs
+	// too, and a run whose Hermes crashed gets a verdict but never an end.
+	ExecutionID string `json:"cron_execution_id,omitempty"`
+	Outcome     *struct {
+		Status string `json:"status"`
+	} `json:"execution_outcome,omitempty"`
+	Title string `json:"title,omitempty"`
 }
+
+// scriptRunPrefix marks runs of jobs without an agent. They have no session.
+const scriptRunPrefix = "cron_output:"
+
+// verdict is how Hermes says this run ended: completed, failed, cancelled or
+// missed. It is empty while undecided and on versions that do not report it.
+func (r JobRun) verdict() string {
+	if r.Outcome != nil {
+		return r.Outcome.Status
+	}
+	if label, _, ok := strings.Cut(r.Title, " · "); ok && strings.HasPrefix(r.ID, scriptRunPrefix) {
+		switch status := strings.ToLower(label); status {
+		case "completed", "failed", "cancelled", "missed":
+			return status
+		}
+	}
+	return ""
+}
+
+// finished is true for a run that did its work, as far as its own record tells.
+func (r JobRun) finished() bool {
+	return r.verdict() == "completed" || r.verdict() == "" && r.EndedAt != nil && successfulJobEnd(r.EndReason)
+}
+
+func (r JobRun) over() bool { return r.ID != "" && (r.EndedAt != nil || r.verdict() != "") }
 
 type JobRunResult struct {
 	Job    Job    `json:"job"`
@@ -222,6 +265,12 @@ type HTTPClientFactory func(context.Context, domain.RuntimeConnection) (*http.Cl
 type Client struct {
 	HTTPClient   HTTPClientFactory
 	PollInterval time.Duration
+	// StartWait bounds waiting for a Gateway that reports it is starting,
+	// OfflineLimit how long a started run survives an unreachable Hermes, and
+	// StopLimit how long to wait for a stop to be confirmed. Zero: defaults.
+	StartWait    time.Duration
+	OfflineLimit time.Duration
+	StopLimit    time.Duration
 }
 
 func (c Client) Discover(ctx context.Context, connection domain.RuntimeConnection) (Discovery, error) {
@@ -283,10 +332,14 @@ func (c Client) ListJobs(ctx context.Context, connection domain.RuntimeConnectio
 	if err != nil {
 		return nil, err
 	}
+	return listJobs(ctx, httpClient, baseURL)
+}
+
+func listJobs(ctx context.Context, httpClient *http.Client, baseURL string) ([]Job, error) {
 	var gatewayPayload struct {
 		Jobs []Job `json:"jobs"`
 	}
-	err = getJSON(ctx, httpClient, baseURL+"/api/jobs", &gatewayPayload)
+	err := getJSON(ctx, httpClient, baseURL+"/api/jobs", &gatewayPayload)
 	if err == nil {
 		if gatewayPayload.Jobs == nil {
 			gatewayPayload.Jobs = []Job{}
@@ -307,6 +360,9 @@ func (c Client) ListJobs(ctx context.Context, connection domain.RuntimeConnectio
 	return desktopJobs, nil
 }
 
+// TriggerJob starts a job and returns once Hermes has accepted it. Hermes may
+// answer only when the job has ended, so a silent trigger is checked against
+// the job's runs instead of being reported as a failure.
 func (c Client) TriggerJob(ctx context.Context, connection domain.RuntimeConnection, jobID string) (Job, error) {
 	jobID = strings.TrimSpace(jobID)
 	if jobID == "" {
@@ -316,29 +372,73 @@ func (c Client) TriggerJob(ctx context.Context, connection domain.RuntimeConnect
 	if err != nil {
 		return Job{}, err
 	}
+	answer := triggerJob(context.WithoutCancel(ctx), httpClient, baseURL, jobID)
+	timer := time.NewTimer(triggerAnswerWait)
+	defer timer.Stop()
+	select {
+	case result := <-answer:
+		return result.job, result.err
+	case <-ctx.Done():
+		return Job{}, ctx.Err()
+	case <-timer.C:
+	}
+	runs, err := listJobRuns(ctx, httpClient, baseURL, jobID)
+	if err == nil {
+		for _, run := range runs {
+			if run.EndedAt == nil {
+				return Job{ID: jobID, State: "running", Enabled: true}, nil
+			}
+		}
+	}
+	return Job{}, fmt.Errorf("trigger Hermes job %q: %w: Hermes has not answered; check the job before triggering it again", jobID, ErrUnconfirmed)
+}
+
+const triggerAnswerWait = 15 * time.Second
+
+type triggerResult struct {
+	job Job
+	err error
+}
+
+// triggerJob sends the trigger in the background and delivers its answer, which
+// may come only when the job has ended.
+func triggerJob(ctx context.Context, httpClient *http.Client, baseURL, jobID string) <-chan triggerResult {
+	answer := make(chan triggerResult, 1)
+	postCtx, cancel := context.WithTimeout(ctx, 24*time.Hour)
+	go func() {
+		defer cancel()
+		job, err := postTrigger(postCtx, httpClient, baseURL, jobID)
+		answer <- triggerResult{job, err}
+	}()
+	return answer
+}
+
+func postTrigger(ctx context.Context, httpClient *http.Client, baseURL, jobID string) (Job, error) {
 	var payload struct {
 		Job Job `json:"job"`
 	}
 	target := baseURL + "/api/jobs/" + url.PathEscape(jobID) + "/run"
-	if err := postJSON(ctx, httpClient, target, &payload); err != nil {
+	if err := postDetached(ctx, httpClient, target, &payload); err != nil {
 		if !isHTTPStatus(err, http.StatusNotFound) &&
 			!isHTTPStatus(err, http.StatusMethodNotAllowed) {
 			return Job{}, fmt.Errorf("trigger Hermes job %q: %w", jobID, err)
 		}
-		var desktopJob Job
 		target = baseURL + "/api/cron/jobs/" + url.PathEscape(jobID) + "/trigger"
-		if err := postJSON(ctx, httpClient, target, &desktopJob); err != nil {
+		if err := postDetached(ctx, httpClient, target, &payload.Job); err != nil {
 			return Job{}, fmt.Errorf("trigger Hermes job %q: gateway API unavailable; desktop cron API: %w", jobID, err)
 		}
-		if desktopJob.ID == "" {
-			return Job{}, fmt.Errorf("hermes returned an empty job id")
-		}
-		return desktopJob, nil
 	}
 	if payload.Job.ID == "" {
 		return Job{}, fmt.Errorf("hermes returned an empty job id")
 	}
 	return payload.Job, nil
+}
+
+// triggerRejected is true when Hermes answered that it did not start the job.
+// A 5xx or a lost connection says nothing about what happened.
+func triggerRejected(err error) bool {
+	var status httpStatusError
+	return errors.As(err, &status) && status.code/100 != 5
 }
 
 func (c Client) RunJob(ctx context.Context, request JobRunRequest) (JobRunResult, error) {
@@ -348,92 +448,319 @@ func (c Client) RunJob(ctx context.Context, request JobRunRequest) (JobRunResult
 	}
 	httpClient, baseURL, err := c.httpClient(ctx, request.Connection)
 	if err != nil {
-		return JobRunResult{}, err
+		return JobRunResult{}, fmt.Errorf("connect to Hermes: %w; no work was started", err)
 	}
 	before, err := listJobRuns(ctx, httpClient, baseURL, request.JobID)
 	if err != nil {
-		return JobRunResult{}, fmt.Errorf("read Hermes job baseline: %w", err)
+		return JobRunResult{}, fmt.Errorf("read Hermes job baseline: %w; no work was started", err)
 	}
-	known := make(map[string]struct{}, len(before))
-	for _, run := range before {
-		known[run.ID] = struct{}{}
-	}
-	job, err := c.TriggerJob(ctx, request.Connection, request.JobID)
-	// An oversized 2xx acknowledgement still means the POST was accepted.
-	// Monitor the requested job without trusting the body or repeating the POST.
-	if errors.Is(err, errResponseTooLarge) {
-		job = Job{ID: request.JobID}
-	} else if err != nil {
-		return JobRunResult{}, err
-	}
-	interval := c.PollInterval
-	if interval <= 0 {
-		interval = 2 * time.Second
-	}
-	var tracked JobRun
-	for {
-		runs, err := listJobRuns(ctx, httpClient, baseURL, request.JobID)
-		if err != nil {
-			if errors.Is(err, errResponseTooLarge) {
-				if tracked.ID == "" && request.OnExternalStarted != nil {
-					if recordErr := request.OnExternalStarted(domain.ExternalRun{RuntimeConnectionID: request.Connection.ID, RunID: job.ID}); recordErr != nil {
-						err = errors.Join(err, fmt.Errorf("record Hermes job: %w", recordErr))
-					}
-				}
-				return JobRunResult{Job: job, Run: tracked}, fmt.Errorf("Hermes accepted job %q but monitoring stopped; check its status before retrying: %w", job.ID, err)
-			}
-			return JobRunResult{}, fmt.Errorf("monitor Hermes job %q: %w", request.JobID, err)
+	record := func(sessionID string) error {
+		if request.OnExternalStarted == nil {
+			return nil
 		}
-		if tracked.ID == "" {
+		return request.OnExternalStarted(domain.ExternalRun{
+			RuntimeConnectionID: request.Connection.ID, RunID: request.JobID, SessionID: sessionID,
+		})
+	}
+	watch := jobWatch{client: c, request: request, httpClient: httpClient, baseURL: baseURL, record: record,
+		job: Job{ID: request.JobID}, known: make(map[string]struct{}, len(before)), knownExecutions: make(map[string]struct{}, len(before))}
+	for _, run := range before {
+		watch.known[run.ID] = struct{}{}
+		if run.ExecutionID != "" {
+			watch.knownExecutions[run.ExecutionID] = struct{}{}
+		}
+	}
+	if request.Previous.RunID == request.JobID {
+		earlierRuns := earlierJobRuns(before, request)
+		if len(earlierRuns) == 0 && request.Previous.SessionID != "" {
+			return JobRunResult{}, unresolvable(request.Previous, request.OnExternalStarted)
+		}
+		for _, earlier := range earlierRuns {
+			if err := record(earlier.ID); err != nil {
+				return JobRunResult{}, fmt.Errorf("record Hermes job session: %w", err)
+			}
+			watch.tracked = earlier
+			result, err := watch.follow(ctx)
+			if err == nil || !earlier.over() || ctx.Err() != nil || errors.Is(err, ErrUnconfirmed) {
+				return result, err
+			}
+			// This run is over and failed. Start the job again only when no
+			// other candidate did the work.
+			watch.tracked, watch.superseded = JobRun{}, false
+		}
+	}
+	if ctx.Err() != nil {
+		return JobRunResult{}, fmt.Errorf("%w; no work was started", context.Cause(ctx))
+	}
+	// Recorded first, so a retry after a crash looks for this run.
+	if err := record(""); err != nil {
+		return JobRunResult{}, fmt.Errorf("record Hermes job: %w", err)
+	}
+	// A cancelled run still needs the answer, but nothing does once it is over.
+	postCtx, stopPost := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopPost()
+	watch.answer = triggerJob(postCtx, httpClient, baseURL, request.JobID)
+	return watch.follow(ctx)
+}
+
+// earlierJobRuns finds the run an unconfirmed attempt started: the recorded
+// session, or else every run since that attempt began, because nothing tells
+// which of them it started. Finished work comes first, then the newest.
+func earlierJobRuns(runs []JobRun, request JobRunRequest) []JobRun {
+	var found []JobRun
+	since := float64(request.PreviousStartedAt.Unix())
+	for _, run := range runs {
+		if request.Previous.SessionID != "" {
+			if run.ID == request.Previous.SessionID {
+				return []JobRun{run}
+			}
+			continue
+		}
+		if !run.over() || run.StartedAt >= since {
+			found = append(found, run)
+		}
+	}
+	slices.SortStableFunc(found, func(a, b JobRun) int {
+		if a.finished() != b.finished() {
+			if a.finished() {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(b.StartedAt, a.StartedAt)
+	})
+	return found
+}
+
+// jobWatch follows one job run to its end. The trigger is sent once, before
+// the watch; a lost answer or connection only ever leads to more reading.
+type jobWatch struct {
+	client     Client
+	request    JobRunRequest
+	httpClient *http.Client
+	baseURL    string
+	record     func(sessionID string) error
+	job        Job
+	known      map[string]struct{}
+	// knownExecutions are the executions of the runs in known.
+	knownExecutions map[string]struct{}
+	// stopping is the execution a cancellation was sent for.
+	stopping string
+	tracked  JobRun
+	// superseded is true once the job has a newer run than the tracked one.
+	// The job's own status then describes that newer run.
+	superseded bool
+	answer     <-chan triggerResult
+}
+
+func (w *jobWatch) unconfirmed(err error) error {
+	return fmt.Errorf("%w: Hermes job %q may still be running; check its status in Hermes before retrying: %w",
+		ErrUnconfirmed, w.request.JobID, err)
+}
+
+func (w *jobWatch) follow(ctx context.Context) (JobRunResult, error) {
+	interval := orDefault(w.client.PollInterval, 2*time.Second)
+	work, cancelled := ctx, ctx.Done()
+	var stop, lost error
+	var stopBy, lostSince, endedSince time.Time
+	startWait := orDefault(w.client.StartWait, defaultStartWait)
+	lastContact, lastLive := time.Now(), time.Now()
+	for {
+		if cancelled != nil && ctx.Err() != nil {
+			work, cancelled = context.WithoutCancel(ctx), nil
+			stop, stopBy = context.Cause(ctx), time.Now().Add(orDefault(w.client.StopLimit, defaultStopLimit))
+		}
+		select {
+		case result := <-w.answer:
+			w.answer = nil
+			switch {
+			case result.err == nil:
+				w.job = result.job
+			case errors.Is(result.err, errResponseTooLarge):
+				// An oversized 2xx acknowledgement still means the POST was
+				// accepted. Monitor the job without trusting the body.
+			case triggerRejected(result.err):
+				return JobRunResult{}, result.err
+			case w.tracked.ID == "":
+				lost, lostSince = result.err, time.Now()
+			}
+		default:
+		}
+		if stop != nil {
+			// Repeated until the run has ended: the first attempt can
+			// arrive before Hermes has registered the run.
+			if w.ownRunLive(work) {
+				_ = postJSON(work, w.httpClient, w.baseURL+"/api/cron/jobs/"+url.PathEscape(w.request.JobID)+"/cancel", &struct{}{})
+			}
+			if time.Now().After(stopBy) {
+				return JobRunResult{Job: w.job, Run: w.tracked}, w.unconfirmed(errors.Join(stop, errors.New("Hermes did not confirm the stop in time")))
+			}
+		}
+		// Read before the runs, so that a run ending in between is seen below.
+		idle := false
+		if w.answer == nil && time.Since(lastLive) > startWait {
+			idle, lastLive = w.idle(work), time.Now()
+		}
+		runs, err := listJobRuns(work, w.httpClient, w.baseURL, w.request.JobID)
+		switch {
+		case err == nil:
+			lastContact = time.Now()
+		case errors.Is(err, errResponseTooLarge):
+			return JobRunResult{Job: w.job, Run: w.tracked}, w.unconfirmed(fmt.Errorf("Hermes accepted job %q but monitoring stopped: %w", w.job.ID, err))
+		case cancelled != nil && ctx.Err() != nil:
+			continue
+		case time.Since(lastContact) > orDefault(w.client.OfflineLimit, defaultOfflineLimit):
+			return JobRunResult{Job: w.job, Run: w.tracked}, w.unconfirmed(fmt.Errorf("monitor Hermes job: %w", err))
+		default:
+			sleep(work, cancelled, 5*interval/2)
+			// The sign-in may have expired or been lost in a restart.
+			if client, baseURL, loginErr := w.client.httpClient(work, w.request.Connection); loginErr == nil {
+				w.httpClient, w.baseURL = client, baseURL
+			}
+			continue
+		}
+		if w.tracked.ID == "" {
 			for _, run := range runs {
-				if _, existed := known[run.ID]; !existed {
-					tracked = run
-					if request.OnExternalStarted != nil {
-						if err := request.OnExternalStarted(domain.ExternalRun{
-							RuntimeConnectionID: request.Connection.ID,
-							RunID:               job.ID,
-							SessionID:           run.ID,
-						}); err != nil {
-							return JobRunResult{}, fmt.Errorf("record Hermes job session: %w", err)
-						}
+				if _, existed := w.known[run.ID]; !existed {
+					w.tracked, lost = run, nil
+					if err := w.record(run.ID); err != nil {
+						return JobRunResult{}, w.unconfirmed(fmt.Errorf("record Hermes job session: %w", err))
 					}
 					break
 				}
 			}
 		} else {
 			for _, run := range runs {
-				if run.ID == tracked.ID {
-					tracked = run
+				if run.ID == w.tracked.ID {
+					w.tracked = run
 					break
 				}
 			}
 		}
-		if tracked.ID != "" && tracked.EndedAt != nil {
-			result := JobRunResult{Job: job, Run: tracked}
-			current, err := waitForJobResult(ctx, c, request.Connection, job, interval)
-			if err != nil {
-				return result, fmt.Errorf("read Hermes job result: %w", err)
+		w.superseded = false
+		for _, run := range runs {
+			if run.ID != w.tracked.ID && run.StartedAt > w.tracked.StartedAt {
+				w.superseded = true
 			}
-			result.Job = current
-			result.Output, _ = lastAssistantMessage(ctx, httpClient, baseURL, tracked.ID, tracked.Profile)
-			if failedJobStatus(result.Job.LastStatus) {
-				return result, fmt.Errorf("hermes job %q session %q failed: %s",
-					request.JobID, tracked.ID, emptyFallback(result.Job.LastError, result.Job.LastStatus))
-			}
-			if !successfulJobEnd(tracked.EndReason) {
-				return result, fmt.Errorf("hermes job %q session %q ended with %s",
-					request.JobID, tracked.ID, emptyFallback(tracked.EndReason, "unknown status"))
-			}
-			return result, nil
 		}
-		timer := time.NewTimer(interval)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return JobRunResult{}, ctx.Err()
-		case <-timer.C:
+		if w.tracked.over() {
+			verdict := w.tracked.verdict()
+			if endedSince.IsZero() {
+				endedSince = time.Now()
+			}
+			reportsVerdict := w.tracked.ExecutionID != "" || strings.HasPrefix(w.tracked.ID, scriptRunPrefix)
+			if verdict == "" && reportsVerdict && time.Since(endedSince) < startWait {
+				sleep(work, cancelled, interval) // Hermes settles it just after the end
+				continue
+			}
+			// Without a verdict, a stopped run counts as stopped: its end
+			// reason is successful either way.
+			if stop != nil && verdict != "completed" {
+				return JobRunResult{Job: w.job, Run: w.tracked}, fmt.Errorf("%w (Hermes job run %s ended: %s)", stop, w.tracked.ID, emptyFallback(w.tracked.EndReason, "ended"))
+			}
+			// The run is over: a cancellation from here on must not lose its result.
+			return w.finish(context.WithoutCancel(work), interval)
+		}
+		if lost != nil && time.Since(lostSince) > startWait {
+			return JobRunResult{Job: w.job}, w.unconfirmed(lost)
+		}
+		if idle {
+			return JobRunResult{Job: w.job, Run: w.tracked}, w.unconfirmed(errors.New("Hermes is no longer working on the job and lists no result for it"))
+		}
+		sleep(work, cancelled, interval)
+	}
+}
+
+// ownRunLive is true while a cancellation would stop the followed run. Hermes
+// cancels whatever run of the job is live, which can be a newer, scheduled one,
+// so its live execution is compared first. Versions that do not report it are
+// judged by the last known state of the run.
+func (w *jobWatch) ownRunLive(ctx context.Context) bool {
+	if w.tracked.over() {
+		return false
+	}
+	var jobs []struct {
+		ID   string          `json:"id"`
+		Live json.RawMessage `json:"live_execution"`
+	}
+	if err := getJSON(ctx, w.httpClient, w.baseURL+"/api/cron/jobs", &jobs); err != nil {
+		// A list too large to read must not make the run impossible to stop.
+		return errors.Is(err, errResponseTooLarge)
+	}
+	for _, job := range jobs {
+		if job.ID != w.request.JobID || len(job.Live) == 0 {
+			continue
+		}
+		var live struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(job.Live, &live) != nil || live.ID == "" {
+			return false // nothing is running
+		}
+		if w.tracked.ExecutionID != "" {
+			return live.ID == w.tracked.ExecutionID
+		}
+		// The run is not listed yet, so this is it, unless it was there before.
+		if _, existed := w.knownExecutions[live.ID]; existed && w.tracked.ID == "" {
+			return false
+		}
+		if w.stopping == "" {
+			w.stopping = live.ID
+		}
+		return live.ID == w.stopping
+	}
+	return true
+}
+
+// idle is true when Hermes reports that nothing is working on the job. Versions
+// that do not report it are never idle.
+func (w *jobWatch) idle(ctx context.Context) bool {
+	var jobs []struct {
+		ID     string          `json:"id"`
+		Latest json.RawMessage `json:"latest_execution"`
+		Live   json.RawMessage `json:"live_execution"`
+	}
+	if getJSON(ctx, w.httpClient, w.baseURL+"/api/cron/jobs", &jobs) != nil {
+		return false
+	}
+	for _, job := range jobs {
+		if job.ID == w.request.JobID {
+			return len(job.Latest) > 0 && string(job.Latest) != "null" && string(job.Live) == "null"
 		}
 	}
+	return false
+}
+
+func (w *jobWatch) finish(ctx context.Context, interval time.Duration) (JobRunResult, error) {
+	result := JobRunResult{Job: w.job, Run: w.tracked}
+	current, err := waitForJobResult(ctx, w.httpClient, w.baseURL, w.job, interval)
+	if err != nil {
+		return result, fmt.Errorf("read Hermes job result: %w", err)
+	}
+	result.Job = current
+	result.Output, _ = lastAssistantMessage(ctx, w.httpClient, w.baseURL, w.tracked.ID, w.tracked.Profile)
+	// The job's status can still describe the run before this one, so it only
+	// decides when the run has no verdict of its own.
+	verdict := w.tracked.verdict()
+	if verdict == "completed" {
+		return result, nil
+	}
+	if verdict != "" {
+		reason := verdict
+		if !w.superseded && result.Job.LastError != "" {
+			reason += ": " + result.Job.LastError
+		}
+		return result, fmt.Errorf("hermes job %q session %q ended with %s", w.request.JobID, w.tracked.ID, reason)
+	}
+	if !w.superseded && failedJobStatus(result.Job.LastStatus) {
+		return result, fmt.Errorf("hermes job %q session %q failed: %s",
+			w.request.JobID, w.tracked.ID, emptyFallback(result.Job.LastError, result.Job.LastStatus))
+	}
+	if !successfulJobEnd(w.tracked.EndReason) {
+		return result, fmt.Errorf("hermes job %q session %q ended with %s",
+			w.request.JobID, w.tracked.ID, emptyFallback(w.tracked.EndReason, "unknown status"))
+	}
+	return result, nil
 }
 
 func listJobRuns(
@@ -472,7 +799,9 @@ func lastAssistantMessage(
 			Content any    `json:"content"`
 		} `json:"messages"`
 	}
-	query := url.Values{"limit": []string{"500"}}
+	// An explicit limit pages from the start unless told otherwise, and long
+	// tool output would push the page over the response limit.
+	query := url.Values{"limit": {"500"}, "order": {"latest"}, "tool_preview_chars": {"200"}, "inline_images": {"false"}}
 	if strings.TrimSpace(profile) != "" {
 		query.Set("profile", profile)
 	}
@@ -511,14 +840,14 @@ func lastAssistantMessage(
 
 func waitForJobResult(
 	ctx context.Context,
-	client Client,
-	connection domain.RuntimeConnection,
+	httpClient *http.Client,
+	baseURL string,
 	previous Job,
 	interval time.Duration,
 ) (Job, error) {
 	const attempts = 3
 	for attempt := 0; attempt < attempts; attempt++ {
-		jobs, err := client.ListJobs(ctx, connection)
+		jobs, err := listJobs(ctx, httpClient, baseURL)
 		if err == nil {
 			for _, job := range jobs {
 				// Hermes Desktop's trigger response may already contain the
@@ -577,15 +906,25 @@ func (c Client) Run(ctx context.Context, request RunRequest) (RunResult, error) 
 	if strings.TrimSpace(request.Prompt) == "" {
 		return RunResult{}, fmt.Errorf("hermes prompt is required")
 	}
-	httpClient, baseURL, err := c.httpClient(ctx, request.Connection)
+	gateway, durable, err := c.openGateway(ctx, request.Connection, request.Context.Profile)
 	if err != nil {
 		return RunResult{}, err
 	}
-	gateway, err := dialGateway(ctx, httpClient, baseURL, request.Context.Profile, request.Connection)
-	if err != nil {
-		return RunResult{}, err
+	if request.Previous.SessionID != "" && (!durable || !strings.HasPrefix(request.Previous.RunID, submissionPrefix)) {
+		gateway.close()
+		return RunResult{}, unresolvable(request.Previous, request.OnExternalStarted)
+	}
+	if durable {
+		return c.runDurable(ctx, request, gateway)
 	}
 	defer gateway.close()
+	// Without this, Hermes tells the agent that nobody can answer an approval
+	// and carries on, so the run would look finished. Versions that do not know
+	// the method ask anyway.
+	err = gateway.call(ctx, "client.capabilities", map[string]any{"server_requests": true}, nil)
+	if answer := new(rpcError); err != nil && !errors.As(err, &answer) {
+		return RunResult{}, fmt.Errorf("connect to Hermes: %w; no work was started", err)
+	}
 	create := map[string]any{
 		"profile": request.Context.Profile, "cwd": request.Context.WorkingDirectory,
 		"source": "redline", "title": "Redline " + request.RunID,
@@ -622,6 +961,9 @@ func (c Client) Run(ctx context.Context, request RunRequest) (RunResult, error) 
 	if err := gateway.call(ctx, "prompt.submit", map[string]any{
 		"session_id": session.SessionID, "text": request.Prompt,
 	}, nil); err != nil {
+		if answer := new(rpcError); !errors.As(err, &answer) {
+			err = fmt.Errorf("%w: %w", ErrUnconfirmed, err)
+		}
 		return RunResult{}, fmt.Errorf("submit Hermes prompt: %w", err)
 	}
 	output, err := gateway.waitForCompletion(ctx, session.SessionID)
@@ -987,8 +1329,9 @@ type rpcFrame struct {
 	Params  json.RawMessage `json:"params,omitempty"`
 	Result  json.RawMessage `json:"result,omitempty"`
 	Error   *struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
+		Code    int             `json:"code"`
+		Message string          `json:"message"`
+		Data    json.RawMessage `json:"data"`
 	} `json:"error,omitempty"`
 }
 
@@ -1001,6 +1344,10 @@ type gatewayClient struct {
 	pending map[string]chan rpcFrame
 	events  chan rpcFrame
 	errs    chan error
+	// attached and turns belong to durableRun: whether this connection is
+	// subscribed to the session, and the turns it had open at that point.
+	attached bool
+	turns    []receipt
 }
 
 func dialGateway(
@@ -1100,7 +1447,9 @@ func (g *gatewayClient) call(ctx context.Context, method string, params any, res
 	select {
 	case frame := <-response:
 		if frame.Error != nil {
-			return fmt.Errorf("hermes RPC %s: %s", method, frame.Error.Message)
+			answer := &rpcError{Method: method, Code: frame.Error.Code, Message: frame.Error.Message}
+			_ = json.Unmarshal(frame.Error.Data, &answer.Data)
+			return answer
 		}
 		if result != nil && len(frame.Result) > 0 {
 			if err := json.Unmarshal(frame.Result, result); err != nil {
@@ -1116,15 +1465,40 @@ func (g *gatewayClient) call(ctx context.Context, method string, params any, res
 }
 
 func (g *gatewayClient) waitForCompletion(ctx context.Context, sessionID string) (string, error) {
+	interrupt := func() error {
+		stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		return g.call(stopCtx, "session.interrupt", map[string]any{"session_id": sessionID}, nil)
+	}
+	stopped := func(reason error) error {
+		if err := interrupt(); err != nil {
+			return fmt.Errorf("%w; %w: stopping session %s failed: %w", reason, ErrUnconfirmed, sessionID, err)
+		}
+		return reason
+	}
 	for {
 		select {
 		case frame := <-g.events:
+			if prompt, ok := personRequest(frame, sessionID); ok {
+				g.denyLegacy(ctx, frame, sessionID)
+				return "", stopped(prompt.refusal())
+			}
+			if frame.ID != "" {
+				// A request for something only the Hermes app has, such as
+				// its preview window.
+				_ = wsjson.Write(ctx, g.socket, map[string]any{
+					"jsonrpc": "2.0", "id": frame.ID,
+					"error": map[string]any{"code": -32601, "message": "not supported by Redline"},
+				})
+				continue
+			}
 			var event struct {
 				Type      string `json:"type"`
 				SessionID string `json:"session_id"`
 				Payload   struct {
 					Text    string `json:"text"`
 					Message string `json:"message"`
+					Status  string `json:"status"`
 				} `json:"payload"`
 			}
 			if json.Unmarshal(frame.Params, &event) != nil || event.SessionID != sessionID {
@@ -1132,15 +1506,43 @@ func (g *gatewayClient) waitForCompletion(ctx context.Context, sessionID string)
 			}
 			switch event.Type {
 			case "message.complete":
+				if status := event.Payload.Status; status == "error" || status == "interrupted" {
+					return "", fmt.Errorf("hermes run ended with %s: %s", status, event.Payload.Text)
+				}
 				return event.Payload.Text, nil
 			case "error":
 				return "", fmt.Errorf("hermes run failed: %s", event.Payload.Message)
 			}
 		case err := <-g.errs:
-			return "", err
+			return "", fmt.Errorf("%w: connection to session %s was lost: %w", ErrUnconfirmed, sessionID, err)
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return "", stopped(context.Cause(ctx))
 		}
+	}
+}
+
+// denyLegacy refuses an approval on the older wire, which asks either with a
+// request to answer or with an event naming a request_id.
+func (g *gatewayClient) denyLegacy(ctx context.Context, frame rpcFrame, sessionID string) {
+	callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	switch {
+	case frame.Method == "approval":
+		_ = wsjson.Write(callCtx, g.socket, map[string]any{
+			"jsonrpc": "2.0", "id": frame.ID, "result": map[string]any{"choice": "deny"},
+		})
+	case frame.Method == "event" && strings.Contains(string(frame.Params), `"approval.request"`):
+		var event struct {
+			Payload struct {
+				RequestID string `json:"request_id"`
+			} `json:"payload"`
+		}
+		_ = json.Unmarshal(frame.Params, &event)
+		answer := map[string]any{"session_id": sessionID, "choice": "deny"}
+		if event.Payload.RequestID != "" {
+			answer["request_id"] = event.Payload.RequestID
+		}
+		_ = g.call(callCtx, "approval.respond", answer, nil)
 	}
 }
 
@@ -1154,14 +1556,14 @@ func (g *gatewayClient) readLoop() {
 			}
 			return
 		}
-		if frame.ID != "" {
+		if frame.ID != "" && frame.Method == "" {
 			g.mu.Lock()
 			target := g.pending[frame.ID]
 			g.mu.Unlock()
 			if target != nil {
 				target <- frame
 			}
-		} else if frame.Method == "event" {
+		} else if frame.Method != "" && !streamingEvent(frame) {
 			select {
 			case g.events <- frame:
 			case <-g.ctx.Done():
@@ -1169,6 +1571,23 @@ func (g *gatewayClient) readLoop() {
 			}
 		}
 	}
+}
+
+// streamingEvent is true for a turn's token and progress events. Nothing here
+// uses them, and a long turn sends enough to fill the event buffer and block
+// the replies behind them.
+func streamingEvent(frame rpcFrame) bool {
+	var event struct {
+		Type string `json:"type"`
+	}
+	if frame.Method != "event" || json.Unmarshal(frame.Params, &event) != nil {
+		return false
+	}
+	switch strings.SplitN(event.Type, ".", 2)[0] {
+	case "thinking", "reasoning", "tool", "agent", "sessions", "platforms", "projects", "session":
+		return true
+	}
+	return event.Type == "message.delta" || event.Type == "message.start"
 }
 
 func (g *gatewayClient) close() {
