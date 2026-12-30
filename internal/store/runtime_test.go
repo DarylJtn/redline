@@ -290,3 +290,48 @@ func TestUpdateAgentContextPersistsValidatesAndReportsMissing(t *testing.T) {
 		t.Fatalf("list = %#v err=%v, want [a-ctx b-ctx]", list, err)
 	}
 }
+
+// TestPreviousRunSkipsRunsThatStartedNothing guards the retry check: a run
+// that failed before reaching Hermes must not hide the earlier one that may
+// still be working there, and a finished run ends the history.
+func TestPreviousRunSkipsRunsThatStartedNothing(t *testing.T) {
+	t.Parallel()
+	db := openTaskDB(t)
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	if err := db.CreateProfile(t.Context(), domain.ExecutionProfile{
+		ID: "p1", ProviderAccountID: "codex-main", HarnessType: "codex-cli", WorkspaceProvider: "existing-directory",
+	}, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.CreateTask(t.Context(), domain.Task{ID: "t1", Name: "t1", ExecutionProfileID: "p1", Type: domain.OneOff}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.PreviousRun(t.Context(), "t1", "none"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("err = %v, want ErrNotFound", err)
+	}
+	for index, id := range []string{"started", "offline", "current"} {
+		at := now.Add(time.Duration(index) * time.Hour)
+		if index > 0 {
+			if err := db.SetTaskControl(t.Context(), "t1", "retry", at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := db.AdmitTask(t.Context(), id, "t1", "codex-main", "", at); err != nil {
+			t.Fatal(err)
+		}
+		if id == "started" {
+			if err := db.UpdateRunExternal(t.Context(), id, domain.ExternalRun{RuntimeConnectionID: "h", RunID: "k", SessionID: "s"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if id != "current" {
+			if err := db.CompleteRun(t.Context(), id, domain.RunCompletion{State: domain.RunFailed, Error: id}, at.Add(time.Minute)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	previous, err := db.PreviousRun(t.Context(), "t1", "current")
+	if err != nil || previous.ID != "started" || previous.External.SessionID != "s" {
+		t.Fatalf("previous = %#v, err = %v", previous, err)
+	}
+}

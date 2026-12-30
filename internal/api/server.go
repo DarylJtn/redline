@@ -143,6 +143,7 @@ type Server struct {
 	mux              *http.ServeMux
 	assistantMux     *http.ServeMux
 	workers          sync.WaitGroup
+	runCancels       *runCancels
 	loopWorkers      sync.WaitGroup
 	startMu          sync.Mutex
 	started          bool
@@ -194,13 +195,17 @@ const redeemedMemory = time.Minute
 
 func NewServer(cfg config.Config, database *store.DB, now func() time.Time) *Server {
 	notifier := configuredNotifier(cfg, database, now)
+	cancels := &runCancels{}
 	defaultExecutor := execution.Executor{
-		Store: database, Workspaces: workspace.Manager{OutputDirectory: cfg.ArtifactsDirectory()},
+		HarnessContext: cancels.harnessContext,
+		Store:          database, Workspaces: workspace.Manager{OutputDirectory: cfg.ArtifactsDirectory()},
 		Harness:  &harness.Adapter{Contexts: database},
 		Notifier: notifier, UsageRecorder: tokenlog.RunUsageRecorder{Store: database},
 		OutputDirectory: cfg.ArtifactsDirectory(), Now: now,
 	}
-	return newServer(cfg, database, now, defaultExecutor, workspace.GitRevisionResolver{}, notifier)
+	server := newServer(cfg, database, now, defaultExecutor, workspace.GitRevisionResolver{}, notifier)
+	server.runCancels = cancels
+	return server
 }
 
 // NewServerWithRelayRuntime injects the service-owned resolved relay boundary.
@@ -370,7 +375,8 @@ func newServer(
 	notifier Notifier,
 ) *Server {
 	server := &Server{
-		config: cfg, store: database, now: now, executor: executor, revision: revision, notifier: notifier,
+		runCancels: &runCancels{},
+		config:     cfg, store: database, now: now, executor: executor, revision: revision, notifier: notifier,
 		pairing:  make(map[string]time.Time),
 		redeemed: make(map[string]time.Time),
 		relayRuntime: config.NewRelayCoordinator(config.ResolvedRelay{
@@ -565,6 +571,7 @@ func newServer(
 	mux.HandleFunc("GET /v1/runs/{run}/logs", server.getRunLogs)
 	mux.HandleFunc("POST /v1/runs/{run}/read", server.markRunActivityRead)
 	mux.HandleFunc("POST /v1/runs/read-all", server.markAllRunActivityRead)
+	mux.HandleFunc("POST /v1/runs/{run}/cancel", server.cancelRun)
 	mux.HandleFunc("GET /v1/runs/{run}", server.getRun)
 	mux.HandleFunc("PUT /v1/push/registration", server.putPushRegistration)
 	mux.HandleFunc("DELETE /v1/push/registration", server.deletePushRegistration)

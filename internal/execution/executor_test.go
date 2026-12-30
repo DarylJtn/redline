@@ -188,6 +188,40 @@ func TestHarnessFailureFailsTaskButStillFinalizes(t *testing.T) {
 	}
 }
 
+// A run can be cancelled as soon as it is reported, before its harness starts.
+func TestCancellationBeforeTheHarnessStartsStartsNoWork(t *testing.T) {
+	db, run, task, profile := admittedRun(t, domain.OneOff)
+	stop := errors.New("run cancelled")
+	started := &fakeHarness{result: harness.Result{ExitCode: 0}}
+	released := false
+	var cancel context.CancelCauseFunc
+	executor := execution.Executor{
+		Store: db, Harness: started, OutputDirectory: t.TempDir(), Now: steppedClock(run.StartedAt),
+		HarnessContext: func(ctx context.Context, _ domain.Run, _ domain.ExecutionProfile) (context.Context, func()) {
+			ctx, cancel = context.WithCancelCause(ctx)
+			return ctx, func() { released = true }
+		},
+	}
+	executor.Workspaces = cancellingWorkspaces{&fakeWorkspaces{workspace: domain.Workspace{Directory: t.TempDir()}}, func() { cancel(stop) }}
+	if err := executor.Execute(context.Background(), run, task, profile); err != nil {
+		t.Fatal(err)
+	}
+	stored, _ := db.GetRun(context.Background(), run.ID)
+	if stored.State != domain.RunFailed || stored.Error != "run cancelled; no work was started" || !released {
+		t.Fatalf("run = %#v, released = %v", stored, released)
+	}
+}
+
+type cancellingWorkspaces struct {
+	*fakeWorkspaces
+	cancel func()
+}
+
+func (c cancellingWorkspaces) Prepare(ctx context.Context, runID, name string, profile domain.ExecutionProfile) (domain.Workspace, error) {
+	c.cancel()
+	return c.fakeWorkspaces.Prepare(ctx, runID, name, profile)
+}
+
 func TestHarnessFailurePersistsActionableDiagnosisAndIncludesItInNotification(t *testing.T) {
 	db, run, task, profile := admittedRun(t, domain.OneOff)
 	notifier := &fakeNotifier{}
