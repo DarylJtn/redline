@@ -206,7 +206,7 @@ func TestPasswordChangeSignsOutBrowsersButNotPhones(t *testing.T) {
 	cookie := f.mustLogin(true)
 	created := f.owner("POST", "/v1/devices/session", `{"name":"Pixel","kind":"mobile"}`)
 	phone := regexp.MustCompile(`"token":\s*"([^"]+)"`).FindStringSubmatch(created.Body.String())[1]
-	for _, bad := range []string{`{"password":"short"}`, `{"password":""}`, `{}`, `[]`} {
+	for _, bad := range []string{`{"password":"   "}`, `{"password":""}`, `{}`, `[]`} {
 		if w := f.owner("PUT", "/v1/dashboard-password", bad); w.Code != 400 {
 			t.Fatalf("%s=%d", bad, w.Code)
 		}

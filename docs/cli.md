@@ -120,8 +120,8 @@ redline --config redline.yaml password set
 redline --config redline.yaml password clear --yes
 ```
 
-`set` asks for the password twice without showing it, or reads one line when input is piped. It must
-have at least 10 characters. Run it again to replace a forgotten password. Both commands sign out
+`set` asks for the password twice without showing it, or reads one line when input is piped. Any
+password that isn't blank works. Run it again to replace a forgotten password. Both commands sign out
 every browser, including paired ones; phones using the native app stay signed in. In Docker, use
 `docker exec -it redline redline --config /data/redline.yaml password set`.
 

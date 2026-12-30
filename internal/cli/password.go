@@ -74,7 +74,7 @@ func readNewPassword(stdin io.Reader, prompts io.Writer) (string, error) {
 		restore()
 		os.Exit(130)
 	}()
-	fmt.Fprintf(prompts, "New dashboard password (at least %d characters; nothing shows as you type): ", dashboardpassword.MinLength)
+	fmt.Fprint(prompts, "New dashboard password (nothing shows as you type): ")
 	first, err := readPasswordLine(reader)
 	fmt.Fprintln(prompts)
 	if err != nil {

@@ -42,7 +42,7 @@ func TestMatchesRejectsDamagedHash(t *testing.T) {
 
 func TestValidate(t *testing.T) {
 	for password, valid := range map[string]bool{
-		"123456789": false, "1234567890": true, "ééééééééé": false, "éééééééééé": true,
+		"": false, "   ": false, "a": true, "é": true,
 		"line one\nline two": false, "bad\xffutf8 bytes": false,
 		strings.Repeat("x", MaxBytes): true, strings.Repeat("x", MaxBytes+1): false,
 	} {

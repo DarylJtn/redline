@@ -15,9 +15,7 @@ import (
 )
 
 const (
-	// MinLength is counted in characters, MaxBytes in bytes.
-	MinLength = 10
-	MaxBytes  = 256
+	MaxBytes = 256
 
 	// OWASP's Argon2id baseline: 19 MiB, two passes, one lane.
 	memoryKiB  = 19 * 1024
@@ -34,8 +32,8 @@ func Validate(password string) error {
 	if !utf8.ValidString(password) || strings.ContainsAny(password, "\r\n\x00") {
 		return errors.New("password contains characters that cannot be typed into the sign-in page")
 	}
-	if utf8.RuneCountInString(password) < MinLength {
-		return fmt.Errorf("password must be at least %d characters", MinLength)
+	if strings.TrimSpace(password) == "" {
+		return errors.New("password cannot be blank")
 	}
 	if len(password) > MaxBytes {
 		return fmt.Errorf("password must be at most %d bytes", MaxBytes)

@@ -33,7 +33,7 @@ func TestPasswordCommand(t *testing.T) {
 		{"set keeps spaces and drops CRLF", " spaced password \r\n", "PUT /v1/dashboard-password  spaced password ", []string{"set"}},
 		{"clear", "", "DELETE /v1/dashboard-password ", []string{"clear", "--yes"}},
 		{"clear needs yes", "", "", []string{"clear"}},
-		{"too short", "short\n", "", []string{"set"}},
+		{"blank", "   \n", "", []string{"set"}},
 		{"empty", "", "", []string{"set"}},
 		{"never an argument", "", "", []string{"set", "correct horse battery"}},
 	} {
